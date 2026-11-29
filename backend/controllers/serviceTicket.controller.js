@@ -6,11 +6,15 @@ import SolarProject from "../models/SolarProject.js";
 import AppError from "../utils/AppError.js";
 import asyncHandler from "../utils/asyncHandler.js";
 import nextSequence from "../services/nextSequence.js";
+import { assertPermission } from "../middleware/requirePermission.js";
 
 const validId = mongoose.isValidObjectId;
 const pageParams = (query) => ({ page: Math.max(1, Number.parseInt(query.page, 10) || 1), limit: Math.min(100, Math.max(1, Number.parseInt(query.limit, 10) || 20)) });
 const priorities = ["Critical", "High", "Medium", "Low"];
 const categories = ["Low generation", "Inverter error", "Net-meter issue", "Wiring / leakage", "Panel cleaning / AMC", "Billing query"];
+const technicianAssignmentChanges = (ticket, technicianId) =>
+  String(technicianId || "") !== String(ticket.technician || "") ||
+  Boolean(ticket.technicianUserId);
 const populateTicket = (query) => query
   .populate("customer", "customerId customerName phone")
   .populate("project", "projectCode systemSizeKw")
@@ -72,7 +76,9 @@ export const listServiceTickets = asyncHandler(async (req, res) => {
 });
 
 export const createServiceTicket = asyncHandler(async (req, res) => {
-  const values = await prepareTicket(req.body ?? {}, null);
+  const body = req.body ?? {};
+  if (body.technicianId) assertPermission(req, "service-tickets.assign");
+  const values = await prepareTicket(body, null);
   const now = new Date();
   const item = await ServiceTicket.create({
     ...values, ticketNumber: await nextSequence("TKT"), status: values.technician ? "Assigned" : "Open",
@@ -88,7 +94,14 @@ export const updateServiceTicket = asyncHandler(async (req, res) => {
   const item = await ServiceTicket.findOne({ _id: req.params.id, isActive: true });
   if (!item) throw new AppError("Complaint not found", 404, "TICKET_NOT_FOUND");
   if (item.status === "Resolved") throw new AppError("Resolved complaints cannot be edited", 409, "TICKET_RESOLVED");
-  Object.assign(item, await prepareTicket(req.body, item), { updatedBy: req.auth.userId });
+  const body = req.body ?? {};
+  if (
+    Object.hasOwn(body, "technicianId") &&
+    technicianAssignmentChanges(item, body.technicianId)
+  ) {
+    assertPermission(req, "service-tickets.assign");
+  }
+  Object.assign(item, await prepareTicket(body, item), { updatedBy: req.auth.userId });
   if (item.technician && item.status === "Open") item.status = "Assigned";
   if (!item.technician && item.status === "Assigned") item.status = "Open";
   item.activity.unshift({ action: "Complaint details updated", by: req.auth.userId });
@@ -103,6 +116,9 @@ export const updateServiceTicketStatus = asyncHandler(async (req, res) => {
   if (!item) throw new AppError("Complaint not found", 404, "TICKET_NOT_FOUND");
   const { status, technicianId, resolution } = req.body ?? {};
   if (technicianId !== undefined) {
+    if (technicianAssignmentChanges(item, technicianId)) {
+      assertPermission(req, "service-tickets.assign");
+    }
     if (technicianId && (!validId(technicianId) || !await Employee.exists({ _id: technicianId, status: "Active", department: { $in: ["Service", "Installation"] } }))) throw new AppError("Select an active service technician", 400, "INVALID_TECHNICIAN");
     item.technician = technicianId || null;
     item.technicianUserId = null;

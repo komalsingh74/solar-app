@@ -17,6 +17,12 @@ import TableSkeleton from "@/components/common/TableSkeleton";
 import DataPagination from "@/components/common/data-pagination";
 import Loader from "@/components/common/Loader";
 import EmployeePicker, { type EmployeeOption } from "@/components/hr/employee-picker";
+import { Controller, useForm, type Resolver } from "react-hook-form";
+import { zodResolver } from "@hookform/resolvers/zod";
+import { leadSchema } from "@/lib/validation/lead";
+import { FieldError, RequiredFieldLegend, RequiredIndicator } from "@/components/forms/form-field";
+import { Input } from "@/components/ui/input";
+import { handleApiFormError } from "@/lib/api-error";
 
 /* ───────────────────────── data ───────────────────────── */
 
@@ -226,6 +232,7 @@ export default function LeadsPage() {
   const [selId, setSelId] = useState("");
 
   const [draft, setDraft] = useState<Lead>(blank);
+  const form = useForm<Lead>({ defaultValues: blank, resolver: zodResolver(leadSchema) as unknown as Resolver<Lead>, mode: "onSubmit" });
   const [formOpen, setFormOpen] = useState(false);
   const [view, setView] = useState<Lead | null>(null);
   const [saving, setSaving] = useState(false);
@@ -302,10 +309,10 @@ export default function LeadsPage() {
     }
   };
 
-  const openForm = (l: Lead) => { setDraft({ ...l }); setFormOpen(true); };
-  const set = (k: keyof Lead) => (v: string) => setDraft((s) => ({ ...s, [k]: v }));
+  const openForm = (l: Lead) => { setDraft({ ...l }); form.reset({ ...l }); setFormOpen(true); };
+  const set = (k: keyof Lead) => (v: string) => { setDraft((s) => ({ ...s, [k]: v })); form.setValue(k, v as never, { shouldDirty: true, shouldValidate: true }); };
   const invalid = !draft.name.trim() || !draft.phone.trim() || (draft.stage === "Lost" && !draft.lostReason);
-  const save = async () => {
+  const save = () => form.handleSubmit(async () => {
     if (invalid || saveLock.current) return;
     saveLock.current = true;
     setSaving(true);
@@ -313,8 +320,8 @@ export default function LeadsPage() {
     try {
       const includeAssignment = !draft.employeeId || staff.some((employee) => employee.id === draft.employeeId);
       const response = draft.id
-        ? await api.patch(`/leads/${draft.id}`, leadToApi(draft, includeAssignment))
-        : await api.post("/leads", leadToApi(draft));
+        ? await api.patch(`/leads/${draft.id}`, leadToApi(draft, includeAssignment), { suppressGlobalErrorToast: true })
+        : await api.post("/leads", leadToApi(draft), { suppressGlobalErrorToast: true });
       const saved = apiToLead(response.data?.data?.item);
       setLeads((current) => draft.id
         ? current.map((lead) => lead.id === saved.id ? saved : lead)
@@ -322,13 +329,13 @@ export default function LeadsPage() {
       setSelId(saved.id);
       setFormOpen(false);
     } catch (error) {
-      const err = error as { userMessage?: string; message?: string };
-      setRequestError(err.userMessage || err.message || "Could not save lead.");
+      const result = handleApiFormError<Lead>(error, { setError: form.setError, fallback: "Could not save lead." });
+      setRequestError(result.hasFieldErrors ? "Correct the highlighted fields and try again." : "");
     } finally {
       saveLock.current = false;
       setSaving(false);
     }
-  };
+  })();
 
   const dueToday = today ? leads.filter((l) => l.followUp.slice(0, 10) === today && !CLOSED.includes(l.stage)).length : 0;
   const projectStages = ["Lead", "Follow-up", "Site Visit", "Site Survey", "Quotation", "Negotiation", "Won"];
@@ -580,6 +587,7 @@ export default function LeadsPage() {
             <SheetDescription>{draft.id ? "Update the details, then save." : "Fill in the lead details, then save."}</SheetDescription>
           </SheetHeader>
           <div className="flex-1 overflow-y-auto px-4 py-4">
+            <RequiredFieldLegend />
             <Tabs defaultValue="lead">
               <TabsList className={`${tabsListCls} mb-3 h-9`}>
                 <TabsTrigger value="lead" className={tabCls}>Lead</TabsTrigger>
@@ -587,8 +595,8 @@ export default function LeadsPage() {
                 <TabsTrigger value="notes" className={tabCls}>Notes</TabsTrigger>
               </TabsList>
               <TabsContent value="lead" className="grid gap-3 sm:grid-cols-2 [&_input]:h-10 [&_label]:text-xs [&_button[data-slot=select-trigger]]:h-10">
-                <TextField className="sm:col-span-2" label="Name" value={draft.name} onChange={set("name")} placeholder="Anil Gupta" />
-                <TextField label="Phone" type="tel" value={draft.phone} onChange={set("phone")} placeholder="98765 43210" />
+                <Controller control={form.control} name="name" render={({ fieldState }) => <div className="grid gap-1 sm:col-span-2"><label className="text-xs font-medium text-slate-700">Name<RequiredIndicator /></label><Input value={draft.name} onChange={(e) => set("name")(e.target.value)} placeholder="Anil Gupta" className={`h-10 rounded-lg ${fieldState.error ? "border-rose-500" : ""}`} aria-invalid={!!fieldState.error} /><FieldError id="lead-name-error">{fieldState.error?.message}</FieldError></div>} />
+                <Controller control={form.control} name="phone" render={({ fieldState }) => <div className="grid gap-1"><label className="text-xs font-medium text-slate-700">Phone<RequiredIndicator /></label><Input value={draft.phone} onChange={(e) => set("phone")(e.target.value)} type="tel" placeholder="98765 43210" className={`h-10 rounded-lg ${fieldState.error ? "border-rose-500" : ""}`} aria-invalid={!!fieldState.error} /><FieldError id="lead-phone-error">{fieldState.error?.message}</FieldError></div>} />
                 <SelectField label="Customer type" value={draft.type} onChange={set("type")} options={TYPES} />
                 <label className="flex flex-col gap-1 text-xs font-medium text-slate-700">Source
                   <select value={draft.sourceId} onChange={(event) => {
@@ -613,7 +621,7 @@ export default function LeadsPage() {
                 <SelectField label="Priority" value={draft.priority} onChange={set("priority")} options={["Low", "Medium", "High"]} />
                 <label className="flex items-center gap-2 self-center text-sm text-slate-700"><input type="checkbox" checked={draft.reminder} onChange={(event) => setDraft((current) => ({ ...current, reminder: event.target.checked }))} className="h-4 w-4 rounded border-slate-300" />Reminder</label>
                 <div className="sm:col-span-2"><AreaField label="Follow-up notes and outcome" rows={3} value={draft.followUpNotes} onChange={set("followUpNotes")} /></div>
-                {draft.stage === "Lost" && <SelectField className="sm:col-span-2" label="Lost reason" value={draft.lostReason} onChange={set("lostReason")} options={LOST_REASONS} placeholder="Select a reason" />}
+                {draft.stage === "Lost" && <Controller control={form.control} name="lostReason" render={({ fieldState }) => <div className="grid gap-1 sm:col-span-2"><label className="text-xs font-medium text-slate-700">Lost reason<RequiredIndicator /></label><SelectField label="" value={draft.lostReason} onChange={set("lostReason")} options={LOST_REASONS} placeholder="Select a reason" /><FieldError id="lead-lostReason-error">{fieldState.error?.message}</FieldError></div>} />}
               </TabsContent>
               <TabsContent value="notes" className="grid gap-3 sm:grid-cols-2 [&_input]:h-10 [&_label]:text-xs">
                 <div className="sm:col-span-2"><AreaField label="Customer requirement" rows={3} value={draft.requirement} onChange={set("requirement")} /></div>
@@ -628,7 +636,7 @@ export default function LeadsPage() {
             {invalid && <span className="text-xs text-muted-foreground sm:mr-auto">{draft.stage === "Lost" && !draft.lostReason ? "Choose a lost reason." : "Name and phone are required."}</span>}
             <div className="flex gap-2">
               <Button variant="outline" className="h-9 flex-1 rounded-xl border-slate-200 px-3 sm:flex-none" disabled={saving} onClick={() => setFormOpen(false)}>Cancel</Button>
-              <Button className="h-9 flex-1 rounded-xl bg-slate-950 px-3 text-white hover:bg-slate-800 sm:flex-none" disabled={invalid || saving} onClick={() => void save()}>{saving ? <Loader type="inline" size="sm" text="Saving lead..." className="!text-white" /> : "Save lead"}</Button>
+              <Button className="h-9 flex-1 rounded-xl bg-slate-950 px-3 text-white hover:bg-slate-800 sm:flex-none" disabled={saving} onClick={() => void save()}>{saving ? <Loader type="inline" size="sm" text="Saving lead..." className="!text-white" /> : "Save lead"}</Button>
             </div>
           </SheetFooter>
         </SheetContent>

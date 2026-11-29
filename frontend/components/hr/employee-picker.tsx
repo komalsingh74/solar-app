@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { Check, ChevronDown, Search } from "lucide-react";
 import { Input } from "@/components/ui/input";
 
@@ -14,7 +14,7 @@ export type EmployeeOption = {
 };
 
 type Props = {
-  label: string;
+  label: ReactNode;
   value: string;
   options: EmployeeOption[];
   onChange: (id: string) => void;
@@ -38,6 +38,7 @@ export default function EmployeePicker({
   fallbackName = "",
   fallbackSecondary = "",
 }: Props) {
+  const listboxId = useId();
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState("");
   const root = useRef<HTMLDivElement>(null);
@@ -70,8 +71,9 @@ export default function EmployeePicker({
       <button
         type="button"
         role="combobox"
-        aria-label={label}
+        aria-label={typeof label === "string" ? label : "Employee"}
         aria-expanded={open}
+        aria-controls={listboxId}
         disabled={disabled}
         onClick={() => setOpen((current) => !current)}
         className="flex min-h-10 items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-3 py-2 text-left disabled:opacity-50"
@@ -92,7 +94,7 @@ export default function EmployeePicker({
             <Search size={15} className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" />
             <Input autoFocus value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search name or employee code" className="h-9 rounded-lg pl-8" />
           </div>
-          <ul role="listbox" aria-label={label} className="max-h-60 overflow-y-auto p-1">
+          <ul id={listboxId} role="listbox" aria-label={typeof label === "string" ? label : "Employee"} className="max-h-60 overflow-y-auto p-1">
             {includeUnassigned && (
               <li>
                 <button type="button" role="option" aria-selected={!value} onClick={() => choose("")} className="w-full rounded-lg px-3 py-2 text-left text-sm text-slate-600 hover:bg-slate-50">

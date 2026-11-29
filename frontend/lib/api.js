@@ -66,6 +66,9 @@ api.interceptors.response.use(
           : "Something went wrong.");
 
     error.userMessage = message;
+    const notify = () => {
+      if (!error.config?.suppressGlobalErrorToast) showError(message);
+    };
 
     // Handle expired or invalid authentication
     if (status === 401 && typeof window !== "undefined") {
@@ -93,11 +96,11 @@ api.interceptors.response.use(
         !isCurrentAuthenticatedRequest &&
         (currentPath === "/login" || currentPath.startsWith("/auth/"))
       ) {
-        showError(message);
+        notify();
       } else if (!sessionInvalid) {
-        showError(message);
+        notify();
       }
-    } else {
+    } else if (!error.config?.suppressGlobalErrorToast) {
       showError(message);
     }
 

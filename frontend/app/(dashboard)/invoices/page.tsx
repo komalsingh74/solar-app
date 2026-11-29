@@ -7,6 +7,11 @@ import api from "@/lib/api";
 import { getAllPages } from "@/lib/api-pagination";
 import TableSkeleton from "@/components/common/TableSkeleton";
 import DataPagination, { usePagination } from "@/components/common/data-pagination";
+import { useForm, type Resolver } from "react-hook-form";
+import { zodResolver } from "@hookform/resolvers/zod";
+import { invoiceSchema } from "@/lib/validation/invoice";
+import { FieldError, FormFieldLabel, RequiredFieldLegend } from "@/components/forms/form-field";
+import { handleApiFormError } from "@/lib/api-error";
 import {
   Btn,
   Card,
@@ -363,8 +368,8 @@ export default function InvoicesPage() {
           onSave={async (payload) => {
             try {
               const response = editing
-                ? await api.patch(`/invoices/${editing.dbId}`, payload)
-                : await api.post("/invoices", payload);
+                ? await api.patch(`/invoices/${editing.dbId}`, payload, { suppressGlobalErrorToast: true })
+                : await api.post("/invoices", payload, { suppressGlobalErrorToast: true });
               const saved = fromApi(response.data?.data?.item);
               setList((current) => editing
                 ? current.map((item) => item.dbId === editing.dbId ? saved : item)
@@ -374,6 +379,7 @@ export default function InvoicesPage() {
             } catch (error) {
               const err = error as { userMessage?: string; message?: string };
               setRequestError(err.userMessage || err.message || "Could not save invoice.");
+              throw error;
             }
           }}
         />
@@ -409,7 +415,7 @@ export default function InvoicesPage() {
 
 /* ---------- dialog ---------- */
 
-function CreateInvoice({ customers, projects, invoice, onClose, onSave }: { customers: Option[]; projects: Option[]; invoice?: Inv; onClose: () => void; onSave: (payload: { customerId: string; projectId: string | null; type: Inv["type"]; issueDate: string; dueDate: string; taxableAmount: number; gstRate: number }) => void }) {
+function CreateInvoice({ customers, projects, invoice, onClose, onSave }: { customers: Option[]; projects: Option[]; invoice?: Inv; onClose: () => void; onSave: (payload: { customerId: string; projectId: string | null; type: Inv["type"]; issueDate: string; dueDate: string; taxableAmount: number; gstRate: number }) => Promise<void> }) {
   const [f, setF] = useState({
     customer: invoice?.customerId ?? "",
     project: invoice?.projectId ?? "",
@@ -419,35 +425,37 @@ function CreateInvoice({ customers, projects, invoice, onClose, onSave }: { cust
     issued: invoice?.issued ?? TODAY,
     due: invoice?.due ?? new Date(Date.now() + 15 * 86400000).toISOString().slice(0, 10),
   });
-  const set = (k: keyof typeof f, v: string) => setF((p) => ({ ...p, [k]: v, ...(k === "customer" ? { project: "" } : {}) }));
+  const [saving, setSaving] = useState(false);
+  const form = useForm({ defaultValues: f, resolver: zodResolver(invoiceSchema) as unknown as Resolver<typeof f>, mode: "onSubmit" });
+  const set = (k: keyof typeof f, v: string) => { setF((p) => ({ ...p, [k]: v, ...(k === "customer" ? { project: "" } : {}) })); form.setValue(k, v as never, { shouldDirty: true, shouldValidate: true }); if (k === "customer") form.setValue("project", "", { shouldDirty: true }); };
   const base = Number(f.taxable) || 0;
   const tax = base * (Number(f.gstRate) / 100);
 
+  const save = form.handleSubmit(async (values) => {
+    setSaving(true);
+    try {
+      await onSave({ customerId: values.customer, projectId: values.project || null, type: values.type, issueDate: values.issued, dueDate: values.due, taxableAmount: Number(values.taxable), gstRate: Number(values.gstRate) });
+    } catch (error) {
+      handleApiFormError<typeof f>(error, { setError: form.setError, fallback: "Could not save invoice." });
+    } finally { setSaving(false); }
+  });
   return (
     <Modal
       title={invoice ? `Edit ${invoice.id}` : "Create invoice"}
       desc={invoice ? "Update this draft invoice." : "The server assigns the invoice number. It will remain a draft until you send it."}
       submitLabel={invoice ? "Save changes" : "Save draft"}
-      disabled={!f.customer.trim() || base <= 0}
+      disabled={saving}
       onClose={onClose}
-      onSubmit={() =>
-        onSave({
-          customerId: f.customer,
-          projectId: f.project || null,
-          type: f.type,
-          issueDate: f.issued,
-          dueDate: f.due,
-          taxableAmount: base,
-          gstRate: Number(f.gstRate),
-        })
-      }
+      onSubmit={() => { void save(); }}
     >
-      <Field label="Customer" wide>
-        <select className={inputCls} value={f.customer} onChange={(e) => set("customer", e.target.value)} autoFocus>
+      <RequiredFieldLegend />
+      <div className="grid gap-1 sm:col-span-2"><FormFieldLabel htmlFor="invoice-customer" required>Customer</FormFieldLabel>
+        <select id="invoice-customer" className={inputCls} value={f.customer} onChange={(e) => set("customer", e.target.value)} autoFocus>
           <option value="">Select a customer</option>
           {customers.map((customer) => <option key={customer.id} value={customer.id}>{customer.name}</option>)}
         </select>
-      </Field>
+        <FieldError id="invoice-customer-error">{form.formState.errors.customer?.message}</FieldError>
+      </div>
       <Field label="Project" wide>
         <select className={inputCls} value={f.project} onChange={(e) => set("project", e.target.value)}>
           <option value="">No linked project</option>
@@ -460,22 +468,26 @@ function CreateInvoice({ customers, projects, invoice, onClose, onSave }: { cust
           <option>Proforma</option>
         </select>
       </Field>
-      <Field label="Taxable amount (₹)">
-        <input type="number" min="0" className={inputCls} value={f.taxable} onChange={(e) => set("taxable", e.target.value)} />
-      </Field>
+      <div className="grid gap-1"><FormFieldLabel htmlFor="invoice-taxable" required>Taxable amount (₹)</FormFieldLabel>
+        <input id="invoice-taxable" type="number" min="0" className={inputCls} value={f.taxable} onChange={(e) => set("taxable", e.target.value)} />
+        <FieldError id="invoice-taxable-error">{form.formState.errors.taxable?.message}</FieldError>
+      </div>
       <Field label="GST rate">
         <select className={inputCls} value={f.gstRate} onChange={(e) => set("gstRate", e.target.value)}>
           <option value="5">5%</option>
           <option value="12">12%</option>
           <option value="18">18%</option>
         </select>
+        <FieldError id="invoice-gst-error">{form.formState.errors.gstRate?.message}</FieldError>
       </Field>
-      <Field label="Issue date">
-        <input type="date" className={inputCls} value={f.issued} onChange={(e) => set("issued", e.target.value)} />
-      </Field>
-      <Field label="Due date">
-        <input type="date" className={inputCls} value={f.due} onChange={(e) => set("due", e.target.value)} />
-      </Field>
+      <div className="grid gap-1"><FormFieldLabel htmlFor="invoice-issued" required>Issue date</FormFieldLabel>
+        <input id="invoice-issued" type="date" className={inputCls} value={f.issued} onChange={(e) => set("issued", e.target.value)} />
+        <FieldError id="invoice-issued-error">{form.formState.errors.issued?.message}</FieldError>
+      </div>
+      <div className="grid gap-1"><FormFieldLabel htmlFor="invoice-due" required>Due date</FormFieldLabel>
+        <input id="invoice-due" type="date" className={inputCls} value={f.due} onChange={(e) => set("due", e.target.value)} />
+        <FieldError id="invoice-due-error">{form.formState.errors.due?.message}</FieldError>
+      </div>
       <div className="rounded-xl bg-slate-50 p-4 text-sm sm:col-span-2">
         <div className="flex justify-between text-slate-500">
           <span>GST ({f.gstRate}%)</span>

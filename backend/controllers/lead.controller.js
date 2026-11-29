@@ -3,9 +3,11 @@ import Lead from "../models/lead.js";
 import FollowUp from "../models/FollowUp.js";
 import Employee from "../models/hrms/Employee.js";
 import LeadSource from "../models/leadSource.js";
+import Sequence from "../models/Sequence.js";
 import nextSequence from "../services/nextSequence.js";
 import AppError from "../utils/AppError.js";
 import asyncHandler from "../utils/asyncHandler.js";
+import { assertPermission } from "../middleware/requirePermission.js";
 
 const stages = ["Lead", "Follow-up", "Site Visit", "Site Survey", "Quotation", "Negotiation", "Won", "Lost"];
 const customerTypes = ["Residential", "Commercial", "Industrial", "Government", "Mixed"];
@@ -24,6 +26,78 @@ const pagination = (query) => {
 };
 
 const validId = (value) => mongoose.isValidObjectId(value);
+const nextLeadCode = async () => {
+  const year = new Date().getFullYear();
+  const prefix = `LEAD-${year}-`;
+  const latest = await Lead.findOne({ leadCode: new RegExp(`^${prefix}\\d+$`) })
+    .sort({ leadCode: -1 })
+    .select("leadCode")
+    .lean();
+  const highestExisting = Number.parseInt(latest?.leadCode?.slice(prefix.length) || "0", 10) || 0;
+
+  // Keep a stale/missing sequence counter ahead of lead codes already in the database.
+  if (highestExisting > 0) {
+    await Sequence.updateOne(
+      { _id: `LEAD-${year}` },
+      { $max: { value: highestExisting } },
+      { upsert: true },
+    );
+  }
+  return nextSequence("LEAD");
+};
+const comparableValue = (value) => value instanceof Date ? value.getTime() : String(value ?? "");
+const sameValue = (left, right) => comparableValue(left) === comparableValue(right);
+
+const followUpContentFields = [
+  "source", "leadId", "linkedTo", "linkedId", "linkName", "title", "phone",
+  "stage", "dueAt", "type", "priority", "reminder", "notes", "status",
+];
+
+const hasChangedFields = (existing, values, fields) => fields.some(
+  (field) => Object.hasOwn(values, field) && !sameValue(existing[field], values[field])
+);
+
+const followUpAssigneeChanged = (existing, values) => hasChangedFields(
+  existing,
+  values,
+  ["assignedTo", "assignedToUserId"]
+);
+
+const authorizeLeadFollowUpWrite = (req, lead, followUpInput, pending) => {
+  if (!followUpInput) return;
+
+  if (followUpInput.scheduled) {
+    const { values } = followUpInput;
+    if (!pending) {
+      assertPermission(req, "follow-ups.create");
+      if (values.assignedTo) assertPermission(req, "follow-ups.assign");
+      return;
+    }
+
+    if (followUpAssigneeChanged(pending, values)) {
+      assertPermission(req, "follow-ups.assign");
+    }
+    if (hasChangedFields(pending, values, followUpContentFields)) {
+      assertPermission(req, "follow-ups.edit");
+    }
+    return;
+  }
+
+  if (!pending) return;
+  const values = {
+    stage: followUpInput.stage || lead.stage,
+    linkName: lead.name,
+    title: `Follow-up: ${lead.name}`,
+    phone: lead.phone,
+    assignedTo: lead.assignedEmployee || null,
+  };
+  if (followUpAssigneeChanged(pending, values)) {
+    assertPermission(req, "follow-ups.assign");
+  }
+  if (hasChangedFields(pending, values, ["stage", "linkName", "title", "phone"])) {
+    assertPermission(req, "follow-ups.edit");
+  }
+};
 
 const prepareLead = async (body, userId, existing) => {
   if (!body || typeof body !== "object" || Array.isArray(body)) {
@@ -138,9 +212,11 @@ const addPendingFollowUps = async (items) => {
   }));
 };
 
-const saveLeadFollowUp = async (lead, followUp, userId) => {
+const saveLeadFollowUp = async (lead, followUp, userId, pendingOverride) => {
   if (!followUp) return;
-  const pending = await FollowUp.findOne({ leadId: lead._id, status: "pending" }).sort({ dueAt: -1 });
+  const pending = pendingOverride === undefined
+    ? await FollowUp.findOne({ leadId: lead._id, status: "pending" }).sort({ dueAt: -1 })
+    : pendingOverride;
   if (followUp.scheduled) {
     if (pending) {
       Object.assign(pending, followUp.values);
@@ -204,7 +280,9 @@ export const leadOptions = asyncHandler(async (_req, res) => {
 export const createLead = asyncHandler(async (req, res) => {
   const values = await prepareLead(req.body, req.auth.userId, null);
   const followUpInput = await prepareLeadFollowUp(req.body, values, req.auth.userId);
-  values.leadCode = await nextSequence("LEAD");
+  if (values.assignedEmployee) assertPermission(req, "leads.assign");
+  authorizeLeadFollowUpWrite(req, values, followUpInput, null);
+  values.leadCode = await nextLeadCode();
   const item = await Lead.create(values);
   if (followUpInput?.scheduled) {
     Object.assign(followUpInput.values, {
@@ -215,7 +293,7 @@ export const createLead = asyncHandler(async (req, res) => {
       phone: item.phone,
     });
   }
-  await saveLeadFollowUp(item, followUpInput, req.auth.userId);
+  await saveLeadFollowUp(item, followUpInput, req.auth.userId, null);
   await item.populate([
     { path: "source", select: "sourceName" },
     { path: "assignedEmployee", select: "fullName employeeCode designation systemRole" },
@@ -230,12 +308,28 @@ export const updateLead = asyncHandler(async (req, res) => {
   const item = await Lead.findOne({ _id: req.params.id, isActive: { $ne: false } });
   if (!item) throw new AppError("Lead not found", 404, "LEAD_NOT_FOUND");
   const values = await prepareLead(req.body, req.auth.userId, item);
+  if (
+    Object.hasOwn(values, "assignedEmployee") &&
+    (
+      !sameValue(item.assignedEmployee, values.assignedEmployee) ||
+      !sameValue(item.assignedEmployeeUserId, values.assignedEmployeeUserId)
+    )
+  ) {
+    assertPermission(req, "leads.assign");
+  }
   const followUpInput = await prepareLeadFollowUp(req.body, { ...item.toObject(), ...values }, req.auth.userId);
+  const pendingFollowUp = await FollowUp.findOne({ leadId: item._id, status: "pending" }).sort({ dueAt: -1 });
+  authorizeLeadFollowUpWrite(
+    req,
+    { ...item.toObject(), ...values },
+    followUpInput,
+    pendingFollowUp
+  );
   // Older CRM records predate lead codes; assign one when first edited.
-  if (!item.leadCode) item.leadCode = await nextSequence("LEAD");
+  if (!item.leadCode) item.leadCode = await nextLeadCode();
   Object.assign(item, values, { updatedAt: new Date() });
   await item.save();
-  await saveLeadFollowUp(item, followUpInput, req.auth.userId);
+  await saveLeadFollowUp(item, followUpInput, req.auth.userId, pendingFollowUp);
   await item.populate([
     { path: "source", select: "sourceName" },
     { path: "assignedEmployee", select: "fullName employeeCode designation systemRole" },

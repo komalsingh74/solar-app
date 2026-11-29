@@ -2,12 +2,14 @@
 
 import { AlertTriangle, IndianRupee, Package } from "lucide-react";
 import { MasterPage, inr, type MasterConfig } from "@/components/master/master-page";
+import { productSchema } from "@/lib/validation/product";
 
 const cfg: MasterConfig = {
   title: "Product / item master",
   subtitle: "Solar panels, inverters, batteries, cables and accessories with category and unit.",
   addLabel: "Add item", entity: "item",
   endpoint: "/masters/items",
+  schema: productSchema,
   fromApi: (item) => ({
     id: String(item._id),
     name: String(item.itemName ?? ""),
@@ -53,8 +55,8 @@ const cfg: MasterConfig = {
       { key: "name", label: "Item name", span: true, required: true, placeholder: "540W Mono PERC panel" },
       { key: "sku", label: "SKU / code", required: true, placeholder: "PNL-540" },
       { key: "hsn", label: "HSN code", placeholder: "85414300" },
-      { key: "category", label: "Category", type: "select", creatable: true, options: ["Solar panel", "Inverter", "Battery", "Cable", "Accessories"] },
-      { key: "unit", label: "Unit", type: "select", creatable: true, options: ["Nos", "Meter", "Set", "Kg"] },
+      { key: "category", label: "Category", type: "select", required: true, creatable: true, options: ["Solar panel", "Inverter", "Battery", "Cable", "Accessories"] },
+      { key: "unit", label: "Unit", type: "select", required: true, creatable: true, options: ["Nos", "Meter", "Set", "Kg"] },
       { key: "status", label: "Status", type: "select", options: ["Active", "Inactive"] },
     ] },
     { label: "Pricing & stock", fields: [

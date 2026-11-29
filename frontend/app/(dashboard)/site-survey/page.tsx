@@ -14,6 +14,11 @@ import api from "@/lib/api";
 import TableSkeleton from "@/components/common/TableSkeleton";
 import DataPagination from "@/components/common/data-pagination";
 import EmployeePicker, { type EmployeeOption } from "@/components/hr/employee-picker";
+import { useForm, type Resolver } from "react-hook-form";
+import { zodResolver } from "@hookform/resolvers/zod";
+import { siteSurveySchema } from "@/lib/validation/site-survey";
+import { FieldError, RequiredFieldLegend, RequiredIndicator } from "@/components/forms/form-field";
+import { handleApiFormError } from "@/lib/api-error";
 
 const STATUSES = ["Scheduled", "Completed", "Rescheduled", "Cancelled"];
 const ROOFS = ["RCC", "Metal Sheet", "Tiled", "Asbestos", "Ground Mount", "Other"];
@@ -292,11 +297,6 @@ const assess = (s: Survey) => {
   return { kw, need, max, verdict, gen, saving };
 };
 
-const validPhone = (p: string) => {
-  const digits = p.replace(/\D/g, "");
-  return digits.length === 10 || (digits.length === 12 && digits.startsWith("91"));
-};
-
 // Things that must be filled before a survey can be marked Completed.
 const completionIssues = (s: Survey) => {
   const out: string[] = [];
@@ -384,6 +384,7 @@ export default function SiteSurveysPage() {
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(PAGE_SIZE);
   const [draft, setDraft] = useState<Survey>(blank());
+  const form = useForm<Survey>({ defaultValues: blank(), resolver: zodResolver(siteSurveySchema) as unknown as Resolver<Survey>, mode: "onSubmit" });
   const [formOpen, setFormOpen] = useState(false);
   const [viewId, setViewId] = useState<string | null>(null);
   const [act, setAct] = useState<{ kind: ActKind; id: string } | null>(null);
@@ -462,54 +463,42 @@ export default function SiteSurveysPage() {
   const pageRows = rows.slice((pageNo - 1) * pageSize, pageNo * pageSize);
   const resetPage = <T,>(fn: (v: T) => void) => (v: T) => { fn(v); setPage(1); };
 
-  const set = (k: keyof Survey) => (v: string) => setDraft((s) => ({ ...s, [k]: v }));
-  const openForm = (s: Survey) => { setDraft({ ...s }); setFormOpen(true); };
+  const set = (k: keyof Survey) => (v: string) => { setDraft((s) => ({ ...s, [k]: v })); form.setValue(k, v as never, { shouldDirty: true, shouldValidate: true }); };
+  const openForm = (s: Survey) => { setDraft({ ...s }); form.reset({ ...s }); setFormOpen(true); };
 
-  const error = (() => {
-    if (!draft.customerId || !draft.customer.trim() || !draft.phone.trim()) return "Select a customer with a valid phone number.";
-    if (!draft.engineerId) return "Select an active engineer.";
-    if (!validPhone(draft.phone)) return "Enter a valid 10-digit phone number.";
-    if (!draft.date || !draft.time) return "Pick a visit date and time.";
-    if (!draft.id && draft.date < today) return "Visit date cannot be in the past.";
-    if ([draft.roofArea, draft.load, draft.units].some((n) => n !== "" && (!isFinite(Number(n)) || Number(n) < 0))) return "Area, load and units must be positive numbers.";
-    if (draft.status === "Cancelled" && !draft.cancelReason.trim()) return "Add a cancellation reason.";
-    if (draft.status === "Completed") { const m = completionIssues(draft); if (m) return m; }
-    if (isActive(draft.status)) {
-      const c = conflictFor(list, draft.id, draft.engineerId, draft.date, draft.time);
-      if (c) return `${draft.engineer} already has a visit with ${c.customer} at ${c.time} on ${dayLabel(c.date)}. Pick another time or engineer.`;
-    }
-    return "";
-  })();
+  const error = isActive(draft.status) ? (() => {
+    const c = conflictFor(list, draft.id, draft.engineerId, draft.date, draft.time);
+    return c ? `${draft.engineer} already has a visit with ${c.customer} at ${c.time} on ${dayLabel(c.date)}. Pick another time or engineer.` : "";
+  })() : "";
 
-  const save = async () => {
-    if (error) return;
+  const save = form.handleSubmit(async (values) => {
     setSaving(true);
     setRequestError("");
     try {
       const payload = {
-        customerId: draft.customerId,
-        engineerId: engineers.some((engineer) => engineer.id === draft.engineerId) ? draft.engineerId : draft.id ? undefined : draft.engineerId,
-        phone: draft.phone.trim(),
-        siteAddress: draft.address.trim(), date: draft.date, time: draft.time, status: draft.status,
-        cancelReason: draft.cancelReason, roofType: draft.roofType, shadowFreeAreaSqFt: draft.roofArea === "" ? null : Number(draft.roofArea),
-        shadowOnRoof: draft.shadow, sanctionedLoadKw: draft.load === "" ? null : Number(draft.load),
-        connection: draft.phase, averageMonthlyUnitsKwh: draft.units === "" ? null : Number(draft.units),
-        siteNotes: draft.notes, checklist: draft.checklist, photos: draft.photos,
+        customerId: values.customerId,
+        engineerId: engineers.some((engineer) => engineer.id === values.engineerId) ? values.engineerId : values.id ? undefined : values.engineerId,
+        phone: values.phone.trim(),
+        siteAddress: values.address.trim(), date: values.date, time: values.time, status: values.status,
+        cancelReason: values.cancelReason, roofType: values.roofType, shadowFreeAreaSqFt: values.roofArea === "" ? null : Number(values.roofArea),
+        shadowOnRoof: values.shadow, sanctionedLoadKw: values.load === "" ? null : Number(values.load),
+        connection: values.phase, averageMonthlyUnitsKwh: values.units === "" ? null : Number(values.units),
+        siteNotes: values.notes, checklist: values.checklist, photos: values.photos,
       };
-      const response = draft.id
-        ? await api.patch(`/site-surveys/${draft.id}`, payload)
-        : await api.post("/site-surveys", payload);
+      const response = values.id
+        ? await api.patch(`/site-surveys/${values.id}`, payload, { suppressGlobalErrorToast: true })
+        : await api.post("/site-surveys", payload, { suppressGlobalErrorToast: true });
       const saved = fromApi(response.data?.data?.item);
-      setList((current) => draft.id
+      setList((current) => values.id
         ? current.map((item) => item.id === saved.id ? saved : item)
         : [saved, ...current]);
       setFormOpen(false);
-      notify(draft.id ? "Survey updated" : `Survey ${saved.code} scheduled`);
+      notify(values.id ? "Survey updated" : `Survey ${saved.code} scheduled`);
     } catch (error) {
-      const err = error as { userMessage?: string; message?: string };
-      setRequestError(err.userMessage || err.message || "Could not save survey.");
+      const result = handleApiFormError<Survey>(error, { setError: form.setError, fallback: "Could not save survey." });
+      setRequestError(result.hasFieldErrors ? "Correct the highlighted fields and try again." : "");
     } finally { setSaving(false); }
-  };
+  });
 
   /* ----- Quick actions (complete / reschedule / cancel / delete) ----- */
 
@@ -685,6 +674,7 @@ export default function SiteSurveysPage() {
       </Panel>
 
       <SideSheet open={formOpen} onOpenChange={setFormOpen} title={draft.id ? `Edit survey ${draft.code}` : "Schedule survey"} description="Fill the visit, roof, electrical and photo details." error={error} busy={saving} saveLabel="Save survey" onSave={save}>
+        <RequiredFieldLegend />
         <Tabs defaultValue="visit">
           <TabsList className={`${tabsListCls} grid-cols-4`}>
             <TabsTrigger value="visit" className={tabCls}>Visit</TabsTrigger>
@@ -694,36 +684,41 @@ export default function SiteSurveysPage() {
           </TabsList>
           <TabsContent value="visit" className="grid gap-4 sm:grid-cols-2">
             <div className="grid gap-2 sm:col-span-2">
-              <label className="text-sm font-semibold text-slate-800">Customer</label>
+              <label className="text-sm font-semibold text-slate-800">Customer<RequiredIndicator /></label>
               <Select value={draft.customerId} onValueChange={(id) => {
                 const customer = customers.find((entry) => entry.id === id);
                 setDraft((current) => ({ ...current, customerId: id ?? "", customer: customer?.name ?? "", phone: customer?.phone ?? "", address: customer?.address ?? "" }));
+                form.setValue("customerId", id ?? "", { shouldDirty: true, shouldValidate: true });
+                form.setValue("phone", customer?.phone ?? "", { shouldDirty: true, shouldValidate: true });
+                form.setValue("address", customer?.address ?? "", { shouldDirty: true, shouldValidate: true });
               }}>
                 <SelectTrigger className="h-12 rounded-xl border-slate-200 bg-white"><SelectValue placeholder="Select customer" /></SelectTrigger>
                 <SelectContent>{customers.map((customer) => <SelectItem key={customer.id} value={customer.id}>{customer.name} · {customer.phone}</SelectItem>)}</SelectContent>
               </Select>
+              <FieldError id="survey-customer-error">{form.formState.errors.customerId?.message}</FieldError>
             </div>
-            <TextField label="Phone" type="tel" value={draft.phone} onChange={set("phone")} placeholder="10-digit mobile number" />
-            <EmployeePicker label="Engineer" value={draft.engineerId} options={engineers} fallbackName={draft.engineer} fallbackSecondary={draft.engineerSecondary} onChange={(engineerId) => {
+            <div><TextField label={<>Phone<RequiredIndicator /></>} type="tel" value={draft.phone} onChange={set("phone")} placeholder="10-digit mobile number" /><FieldError id="survey-phone-error">{form.formState.errors.phone?.message}</FieldError></div>
+            <div><EmployeePicker label={<>Engineer<RequiredIndicator /></>} value={draft.engineerId} options={engineers} fallbackName={draft.engineer} fallbackSecondary={draft.engineerSecondary} onChange={(engineerId) => {
               const person = engineers.find((entry) => entry.id === engineerId);
               setDraft((current) => ({ ...current, engineerId, engineer: person?.name ?? "", engineerSecondary: person ? `${person.code}${person.designation ? ` · ${person.designation}` : ""}` : "" }));
-            }} />
-            <TextField className="sm:col-span-2" label="Site address" value={draft.address} onChange={set("address")} placeholder="House no, area, city" />
-            <TextField label="Visit date" type="date" value={draft.date} onChange={set("date")} />
-            <TextField label="Time" type="time" value={draft.time} onChange={set("time")} />
+              form.setValue("engineerId", engineerId, { shouldDirty: true, shouldValidate: true });
+            }} /><FieldError id="survey-engineer-error">{form.formState.errors.engineerId?.message}</FieldError></div>
+            <div className="sm:col-span-2"><TextField label={<>Site address<RequiredIndicator /></>} value={draft.address} onChange={set("address")} placeholder="House no, area, city" /><FieldError id="survey-address-error">{form.formState.errors.address?.message}</FieldError></div>
+            <div><TextField label={<>Visit date<RequiredIndicator /></>} type="date" value={draft.date} onChange={set("date")} /><FieldError id="survey-date-error">{form.formState.errors.date?.message}</FieldError></div>
+            <div><TextField label={<>Time<RequiredIndicator /></>} type="time" value={draft.time} onChange={set("time")} /><FieldError id="survey-time-error">{form.formState.errors.time?.message}</FieldError></div>
             {!!draft.id && <SelectField className="sm:col-span-2" label="Status" value={draft.status} onChange={set("status")} options={STATUSES} />}
-            {draft.status === "Cancelled" && <TextField className="sm:col-span-2" label="Cancellation reason" value={draft.cancelReason} onChange={set("cancelReason")} placeholder="Why was this survey cancelled?" />}
+            {draft.status === "Cancelled" && <div className="sm:col-span-2"><TextField label={<>Cancellation reason<RequiredIndicator /></>} value={draft.cancelReason} onChange={set("cancelReason")} placeholder="Why was this survey cancelled?" /><FieldError id="survey-cancel-error">{form.formState.errors.cancelReason?.message}</FieldError></div>}
           </TabsContent>
           <TabsContent value="roof" className="grid gap-4 sm:grid-cols-2">
             <SelectField label="Roof type" value={draft.roofType} onChange={set("roofType")} options={ROOFS} />
-            <TextField label="Shadow-free area (sq ft)" type="number" min={0} value={draft.roofArea} onChange={set("roofArea")} />
+            <div><TextField label="Shadow-free area (sq ft)" type="number" min={0} value={draft.roofArea} onChange={set("roofArea")} /><FieldError id="survey-roofArea-error">{form.formState.errors.roofArea?.message}</FieldError></div>
             <SelectField className="sm:col-span-2" label="Shadow on roof" value={draft.shadow} onChange={set("shadow")} options={SHADOWS} />
             <div className="rounded-xl border border-slate-200 p-4 sm:col-span-2">
               <p className="mb-3 flex items-center gap-2 text-sm font-semibold"><ClipboardCheck size={16} /> Site checklist ({checklistDone(draft)}/{CHECKS.length})</p>
               <div className="grid gap-2 sm:grid-cols-2">
                 {CHECKS.map((c) => (
                   <label key={c} className="flex cursor-pointer items-center gap-2 text-sm">
-                    <input type="checkbox" className="h-4 w-4 accent-indigo-600" checked={!!draft.checklist[c]} onChange={(e) => setDraft((s) => ({ ...s, checklist: { ...s.checklist, [c]: e.target.checked } }))} />
+                    <input type="checkbox" className="h-4 w-4 accent-indigo-600" checked={!!draft.checklist[c]} onChange={(e) => { const checklist = { ...draft.checklist, [c]: e.target.checked }; setDraft((s) => ({ ...s, checklist })); form.setValue("checklist", checklist, { shouldDirty: true }); }} />
                     {c}
                   </label>
                 ))}
@@ -732,13 +727,14 @@ export default function SiteSurveysPage() {
             <div className="sm:col-span-2"><AreaField label="Site notes" rows={4} value={draft.notes} onChange={set("notes")} placeholder="Water tank, parapet height, access, structure condition…" /></div>
           </TabsContent>
           <TabsContent value="elec" className="grid gap-4 sm:grid-cols-2">
-            <TextField label="Sanctioned load (kW)" type="number" min={0} value={draft.load} onChange={set("load")} />
+            <div><TextField label="Sanctioned load (kW)" type="number" min={0} value={draft.load} onChange={set("load")} /><FieldError id="survey-load-error">{form.formState.errors.load?.message}</FieldError></div>
             <SelectField label="Connection" value={draft.phase} onChange={set("phase")} options={PHASES} />
-            <TextField className="sm:col-span-2" label="Average monthly units (kWh)" type="number" min={0} value={draft.units} onChange={set("units")} placeholder="Check the last 6 bills" />
+            <div className="sm:col-span-2"><TextField label="Average monthly units (kWh)" type="number" min={0} value={draft.units} onChange={set("units")} placeholder="Check the last 6 bills" /><FieldError id="survey-units-error">{form.formState.errors.units?.message}</FieldError></div>
             <Assessment s={draft} />
           </TabsContent>
           <TabsContent value="photos">
-            <PhotoGallery editable photos={draft.photos} onChange={(photos) => setDraft((s) => ({ ...s, photos }))} />
+            <PhotoGallery editable photos={draft.photos} onChange={(photos) => { setDraft((s) => ({ ...s, photos })); form.setValue("photos", photos, { shouldDirty: true, shouldValidate: true }); }} />
+            <FieldError id="survey-photos-error">{form.formState.errors.photos?.message}</FieldError>
           </TabsContent>
         </Tabs>
       </SideSheet>

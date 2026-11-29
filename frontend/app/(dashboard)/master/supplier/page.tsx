@@ -2,12 +2,14 @@
 
 import { MapPin, Truck, UserCheck } from "lucide-react";
 import { MasterPage, type MasterConfig } from "@/components/master/master-page";
+import { supplierSchema } from "@/lib/validation/supplier";
 
 const cfg: MasterConfig = {
   title: "Supplier / vendor master",
   subtitle: "Supplier details, GSTIN and payment terms for purchase records.",
   addLabel: "Add supplier", entity: "supplier",
   endpoint: "/masters/suppliers",
+  schema: supplierSchema,
   fromApi: (item) => ({
     id: String(item._id),
     name: String(item.supplierName ?? ""),
@@ -53,7 +55,7 @@ const cfg: MasterConfig = {
     { label: "Supplier", fields: [
       { key: "name", label: "Supplier name", span: true, required: true, placeholder: "Sunrise Solar Traders" },
       { key: "contact", label: "Contact person" },
-      { key: "phone", label: "Phone", type: "tel", required: true },
+      { key: "phone", label: "Phone", type: "tel" },
       { key: "email", label: "Email", type: "email", placeholder: "you@example.com" },
       { key: "gstin", label: "GSTIN" },
       { key: "supplies", label: "Supplies (comma separated)", span: true, placeholder: "Panels, Inverters" },

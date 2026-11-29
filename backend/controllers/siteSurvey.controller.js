@@ -7,6 +7,7 @@ import SiteSurvey from "../models/siteSurvey.js";
 import AppError from "../utils/AppError.js";
 import asyncHandler from "../utils/asyncHandler.js";
 import nextSequence from "../services/nextSequence.js";
+import { assertPermission } from "../middleware/requirePermission.js";
 
 const statuses = ["Scheduled", "In Progress", "Completed", "Cancelled", "Rescheduled"];
 const roofs = ["RCC", "Metal Sheet", "Tiled", "Asbestos", "Ground Mount", "Other"];
@@ -18,6 +19,7 @@ const dataFields = [
   "checklist", "photos", "visitTime",
 ];
 const validId = mongoose.isValidObjectId;
+const sameValue = (left, right) => String(left ?? "") === String(right ?? "");
 const paging = (query) => ({
   page: Math.max(1, Number.parseInt(query.page, 10) || 1),
   limit: Math.min(100, Math.max(1, Number.parseInt(query.limit, 10) || 20)),
@@ -191,7 +193,12 @@ export const listSiteSurveys = asyncHandler(async (req, res) => {
 });
 
 export const createSiteSurvey = asyncHandler(async (req, res) => {
-  const item = await SiteSurvey.create(await prepareSurvey(req.body, req.auth.userId, null));
+  assertPermission(req, "site-surveys.assign");
+  if ((req.body?.status ?? "Scheduled") !== "Scheduled") {
+    assertPermission(req, "site-surveys.change-status");
+  }
+  const values = await prepareSurvey(req.body, req.auth.userId, null);
+  const item = await SiteSurvey.create(values);
   const populated = await populateSurvey(SiteSurvey.findById(item._id));
   res.status(201).json({ success: true, data: { item: populated } });
 });
@@ -200,7 +207,17 @@ export const updateSiteSurvey = asyncHandler(async (req, res) => {
   if (!validId(req.params.id)) throw new AppError("Invalid survey ID", 400, "INVALID_ID");
   const item = await SiteSurvey.findById(req.params.id);
   if (!item) throw new AppError("Survey not found", 404, "SURVEY_NOT_FOUND");
-  Object.assign(item, await prepareSurvey(req.body, req.auth.userId, item));
+  if (
+    !sameValue(item.engineer, req.body?.engineerId ?? item.engineer) ||
+    (Object.hasOwn(req.body ?? {}, "engineerId") && item.engineerUserId != null)
+  ) {
+    assertPermission(req, "site-surveys.assign");
+  }
+  if (!sameValue(item.status, req.body?.status ?? item.status)) {
+    assertPermission(req, "site-surveys.change-status");
+  }
+  const values = await prepareSurvey(req.body, req.auth.userId, item);
+  Object.assign(item, values);
   await item.save();
   const populated = await populateSurvey(SiteSurvey.findById(item._id));
   res.json({ success: true, data: { item: populated } });

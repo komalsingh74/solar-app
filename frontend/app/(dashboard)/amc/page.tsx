@@ -7,6 +7,10 @@ import TableSkeleton from "@/components/common/TableSkeleton";
 import Loader from "@/components/common/Loader";
 import DataPagination, { usePagination } from "@/components/common/data-pagination";
 import { Plus, ShieldCheck, RefreshCw, Banknote, CalendarClock, Wrench, Pencil, Trash2 } from "lucide-react";
+import { useForm, type Resolver } from "react-hook-form";
+import { zodResolver } from "@hookform/resolvers/zod";
+import { amcSchema, warrantySchema } from "@/lib/validation/service-amc";
+import { handleApiFormError } from "@/lib/api-error";
 import {
   Avatar,
   Btn,
@@ -374,8 +378,8 @@ export default function AmcPage() {
           onClose={() => setOpen(false)}
           onSave={async (payload) => {
             const response = editingAmc
-              ? await api.patch(`/amcs/${editingAmc.dbId}`, payload)
-              : await api.post("/amcs", payload);
+              ? await api.patch(`/amcs/${editingAmc.dbId}`, payload, { suppressGlobalErrorToast: true })
+              : await api.post("/amcs", payload, { suppressGlobalErrorToast: true });
             const saved = fromAmc(response.data?.data?.item);
             setAmcs((list) => editingAmc
               ? list.map((item) => item.dbId === editingAmc.dbId ? saved : item)
@@ -393,8 +397,8 @@ export default function AmcPage() {
         onClose={() => { setWarrantyOpen(false); setEditingWarranty(null); }}
         onSave={async (payload) => {
           const response = editingWarranty
-            ? await api.patch(`/warranties/${editingWarranty.dbId}`, payload)
-            : await api.post("/warranties", payload);
+            ? await api.patch(`/warranties/${editingWarranty.dbId}`, payload, { suppressGlobalErrorToast: true })
+            : await api.post("/warranties", payload, { suppressGlobalErrorToast: true });
           const saved = fromWarranty(response.data?.data?.item);
           setWarranties((list) => editingWarranty
             ? list.map((item) => item.dbId === editingWarranty.dbId ? saved : item)
@@ -415,22 +419,24 @@ function NewAmc({ projects, contract, onClose, onSave }: {
   onClose: () => void;
   onSave: (payload: { projectId: string; plan: string; annualVisitAllowance: number; startDate: string; endDate: string; annualFee: number }) => Promise<void>;
 }) {
-  const [form, setForm] = useState({
+  const defaults = {
     projectId: contract?.projectId ?? "",
     plan: contract?.plan ?? plans[1].name,
     visits: String(contract?.total ?? plans[1].visits),
     start: contract?.start ?? TODAY,
     end: contract?.end ?? addYears(TODAY, 1),
     fee: String(contract?.fee ?? ""),
-  });
+  };
+  const [form, setForm] = useState(defaults);
+  const validation = useForm<typeof defaults>({ defaultValues: defaults, resolver: zodResolver(amcSchema) as unknown as Resolver<typeof defaults>, mode: "onSubmit" });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const set = (key: keyof typeof form, value: string) => setForm((current) => ({ ...current, [key]: value }));
   const selectedProject = projects.find((project) => project.id === form.projectId);
-  const valid = Boolean(form.projectId && form.plan.trim() && Number.isInteger(Number(form.visits)) && Number(form.visits) > 0
-    && form.start && form.end >= form.start && Number(form.fee) >= 0);
   const submit = async () => {
-    if (!valid || saving) return;
+    if (saving) return;
+    validation.reset(form);
+    if (!(await validation.trigger())) return;
     setSaving(true);
     setError("");
     try {
@@ -440,8 +446,8 @@ function NewAmc({ projects, contract, onClose, onSave }: {
         endDate: form.end, annualFee: Number(form.fee),
       });
     } catch (reason) {
-      const err = reason as { userMessage?: string; message?: string };
-      setError(err.userMessage || err.message || "Could not save AMC contract.");
+      const result = handleApiFormError<typeof defaults>(reason, { setError: validation.setError, fallback: "Could not save AMC contract." });
+      setError(result.hasFieldErrors ? "Correct the highlighted fields and try again." : result.message);
     } finally {
       setSaving(false);
     }
@@ -451,11 +457,12 @@ function NewAmc({ projects, contract, onClose, onSave }: {
       title={contract ? `Edit ${contract.id}` : "New AMC contract"}
       desc="Select a project and define the contract dates, fee, and annual visit allowance."
       submitLabel={saving ? <Loader type="inline" size="sm" text="Saving contract..." className="!text-white" /> : contract ? "Save changes" : "Save contract"}
-      disabled={!valid || saving}
+      disabled={saving}
       onClose={onClose}
       onSubmit={() => void submit()}
     >
       {error && <p role="alert" className="sm:col-span-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">{error}</p>}
+      {Object.keys(validation.formState.errors).length > 0 && <p role="alert" className="sm:col-span-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">{Object.values(validation.formState.errors).map((issue) => issue?.message).filter(Boolean).join(" ")}</p>}
       <Field label="Project" wide>
         <select className={inputCls} value={form.projectId} onChange={(event) => set("projectId", event.target.value)}>
           <option value="">Select a project</option>
@@ -466,7 +473,7 @@ function NewAmc({ projects, contract, onClose, onSave }: {
       <Field label="Plan">
         <select className={inputCls} value={form.plan} onChange={(event) => {
           const selected = plans.find((item) => item.name === event.target.value);
-          setForm((current) => ({ ...current, plan: event.target.value, visits: String(selected?.visits ?? current.visits) }));
+          setForm((current) => { const next = { ...current, plan: event.target.value, visits: String(selected?.visits ?? current.visits) }; validation.setValue("plan", next.plan); validation.setValue("visits", next.visits); return next; });
         }}>
           {plans.map((item) => <option key={item.name} value={item.name}>{item.name} ({item.note})</option>)}
         </select>
@@ -497,20 +504,22 @@ function WarrantyForm({ customers, projects, warranty, onClose, onSave }: {
   onClose: () => void;
   onSave: (payload: { customerId: string; projectId: string | null; itemName: string; brand: string; serialNumber: string; installedAt: string; durationYears: number }) => Promise<void>;
 }) {
-  const [form, setForm] = useState({
+  const defaults = {
     customerId: warranty?.customerId ?? "", projectId: warranty?.projectId ?? "",
     item: warranty?.item ?? "", brand: warranty?.brand ?? "", serial: warranty?.serial ?? "",
     installed: warranty?.installed ?? TODAY, years: String(warranty?.years ?? ""),
-  });
+  };
+  const [form, setForm] = useState(defaults);
+  const validation = useForm<typeof defaults>({ defaultValues: defaults, resolver: zodResolver(warrantySchema) as unknown as Resolver<typeof defaults>, mode: "onSubmit" });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const set = (key: keyof typeof form, value: string) => setForm((current) => ({
     ...current, [key]: value, ...(key === "customerId" ? { projectId: "" } : {}),
   }));
-  const valid = Boolean(form.customerId && form.item.trim() && form.brand.trim() && form.serial.trim()
-    && form.installed && Number(form.years) > 0);
   const submit = async () => {
-    if (!valid || saving) return;
+    if (saving) return;
+    validation.reset(form);
+    if (!(await validation.trigger())) return;
     setSaving(true);
     setError("");
     try {
@@ -520,8 +529,8 @@ function WarrantyForm({ customers, projects, warranty, onClose, onSave }: {
         installedAt: form.installed, durationYears: Number(form.years),
       });
     } catch (reason) {
-      const err = reason as { userMessage?: string; message?: string };
-      setError(err.userMessage || err.message || "Could not save warranty.");
+      const result = handleApiFormError<typeof defaults>(reason, { setError: validation.setError, fallback: "Could not save warranty." });
+      setError(result.hasFieldErrors ? "Correct the highlighted fields and try again." : result.message);
     } finally {
       setSaving(false);
     }
@@ -531,11 +540,12 @@ function WarrantyForm({ customers, projects, warranty, onClose, onSave }: {
       title={warranty ? `Edit ${warranty.id}` : "Register equipment warranty"}
       desc="Record equipment serial, installation date, and warranty duration."
       submitLabel={saving ? <Loader type="inline" size="sm" text="Saving warranty..." className="!text-white" /> : warranty ? "Save changes" : "Register warranty"}
-      disabled={!valid || saving}
+      disabled={saving}
       onClose={onClose}
       onSubmit={() => void submit()}
     >
       {error && <p role="alert" className="sm:col-span-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">{error}</p>}
+      {Object.keys(validation.formState.errors).length > 0 && <p role="alert" className="sm:col-span-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">{Object.values(validation.formState.errors).map((issue) => issue?.message).filter(Boolean).join(" ")}</p>}
       <Field label="Customer">
         <select className={inputCls} value={form.customerId} onChange={(event) => set("customerId", event.target.value)}>
           <option value="">Select a customer</option>

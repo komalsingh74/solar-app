@@ -315,7 +315,7 @@ export function Avatar({ name }: { name: string }) {
 
 /* ---------- form field (shadcn Label) & modal (shadcn Dialog) ---------- */
 
-export function Field({ label, children, wide }: { label: string; children: ReactNode; wide?: boolean }) {
+export function Field({ label, children, wide }: { label: ReactNode; children: ReactNode; wide?: boolean }) {
   return (
     <Label className={cn("flex-col items-stretch gap-1 text-sm font-medium text-slate-700", wide && "sm:col-span-2")}>
       <span>{label}</span>

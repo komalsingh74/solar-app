@@ -9,6 +9,10 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import api from "@/lib/api";
 import Loader from "@/components/common/Loader";
 import EmployeePicker from "@/components/hr/employee-picker";
+import { useForm, type Resolver } from "react-hook-form";
+import { zodResolver } from "@hookform/resolvers/zod";
+import { installationTeamSchema } from "@/lib/validation/phase13";
+import { handleApiFormError } from "@/lib/api-error";
 
 const STATUS = ["Available", "On site", "On leave"];
 const statusTone: Record<string, Tone> = { Available: "green", "On site": "indigo", "On leave": "amber" };
@@ -35,6 +39,7 @@ export default function InstallationTeamPage() {
   const [employees, setEmployees] = useState<Person[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
   const [draft, setDraft] = useState<Team>(blank());
+  const validation = useForm<Team>({ defaultValues: blank(), resolver: zodResolver(installationTeamSchema) as unknown as Resolver<Team>, mode: "onSubmit" });
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -70,14 +75,8 @@ export default function InstallationTeamPage() {
     members: current.members.includes(id) ? current.members.filter((member) => member !== id) : [...current.members, id],
   }));
   const otherTeam = (id: string) => teams.find((team) => team.id !== draft.id && team.members.includes(id));
-  const error = !draft.name.trim() ? "Team name is required."
-    : draft.members.length === 0 ? "Select at least one active user."
-      : !draft.members.includes(draft.lead) ? "Choose a team lead from the selected members."
-        : draft.status === "On site" && !draft.projectId ? "Assign a project to an on-site team."
-          : "";
-
   const save = async () => {
-    if (error) return;
+    validation.reset(draft); if (!(await validation.trigger())) return;
     setSaving(true);
     setRequestError("");
     try {
@@ -87,13 +86,12 @@ export default function InstallationTeamPage() {
         projectId: draft.projectId || null, monthlyInstalledKw: Number(draft.kwMonth),
         incentiveRatePerKw: Number(draft.rate),
       };
-      const response = draft.id ? await api.patch(`/installation-teams/${draft.id}`, payload) : await api.post("/installation-teams", payload);
+      const response = draft.id ? await api.patch(`/installation-teams/${draft.id}`, payload, { suppressGlobalErrorToast: true }) : await api.post("/installation-teams", payload, { suppressGlobalErrorToast: true });
       const saved = fromApi(response.data?.data?.item);
       setTeams((current) => draft.id ? current.map((team) => team.id === saved.id ? saved : team) : [...current, saved]);
       setOpen(false);
     } catch (error) {
-      const err = error as { userMessage?: string; message?: string };
-      setRequestError(err.userMessage || err.message || "Could not save installation team.");
+      const result = handleApiFormError<Team>(error, { setError: validation.setError, fallback: "Could not save installation team." }); setRequestError(result.hasFieldErrors ? "Correct the highlighted fields and try again." : result.message);
     } finally { setSaving(false); }
   };
 
@@ -108,7 +106,7 @@ export default function InstallationTeamPage() {
     }
   };
 
-  const openNew = () => { setEmployeeQuery(""); setDraft(blank()); setOpen(true); };
+  const openNew = () => { setEmployeeQuery(""); setDraft(blank()); validation.reset(blank()); setOpen(true); };
 
   return (
     <div className="!space-y-2">
@@ -160,7 +158,7 @@ export default function InstallationTeamPage() {
       </div>
       <p className="text-sm text-muted-foreground">Incentive pool = installed kW × rate per kW; the displayed member share is an equal estimate.</p>
 
-      <SideSheet open={open} onOpenChange={setOpen} title={draft.id ? "Update crew" : "New crew"} description="Choose active users, the crew lead, and a project assignment." error={error} busy={saving} saveLabel="Save crew" onSave={save}>
+      <SideSheet open={open} onOpenChange={setOpen} title={draft.id ? "Update crew" : "New crew"} description="Choose active users, the crew lead, and a project assignment." error={String(Object.values(validation.formState.errors)[0]?.message ?? "")} busy={saving} saveLabel="Save crew" onSave={save}>
         <div className="grid gap-4 sm:grid-cols-2">
           <TextField label="Crew name" value={draft.name} onChange={set("name")} placeholder="Team C" />
           <div className="grid gap-2"><label className="text-sm font-semibold">Status</label><Select value={draft.status} onValueChange={(value) => set("status")(value ?? "")}><SelectTrigger className="h-12 rounded-xl"><SelectValue /></SelectTrigger><SelectContent>{STATUS.map((status) => <SelectItem key={status} value={status}>{status}</SelectItem>)}</SelectContent></Select></div>

@@ -14,6 +14,11 @@ import api from "@/lib/api";
 import { useCustomers } from "@/components/crm/customer-store";
 import Loader from "@/components/common/Loader";
 import EmployeePicker, { type EmployeeOption } from "@/components/hr/employee-picker";
+import { Controller, useForm, type Resolver } from "react-hook-form";
+import { zodResolver } from "@hookform/resolvers/zod";
+import { followUpSchema } from "@/lib/validation/follow-up";
+import { FieldError, FormFieldLabel, RequiredFieldLegend, RequiredIndicator } from "@/components/forms/form-field";
+import { handleApiFormError } from "@/lib/api-error";
 
 const TYPES = ["Call", "WhatsApp", "Visit", "Email", "Site visit", "Quotation follow-up", "Payment reminder", "Document collection"];
 const LINKS = ["Lead", "Customer", "Project", "IVR"];
@@ -22,10 +27,10 @@ const typeIcon = { Call: Phone, WhatsApp: MessageCircle, Visit: MapPin, Email: F
 const prioTone: Record<string, Tone> = { High: "red", Medium: "amber", Low: "slate" };
 
 type Log = { text: string; at: string };
-type Task = { id: string; title: string; type: string; linkKind: string; linkId: string; linkName: string; phone: string; priority: string; due: string; time: string; assignee: string; assigneeId: string; assigneeSecondary: string; status: "Open" | "Done"; notes: string; reminder: boolean; stage: string; source: string; doneOn?: string; log: Log[] };
+type Task = { id: string; title: string; type: string; linkKind: string; linkId: string; linkName: string; phone: string; priority: string; due: string; time: string; assignee: string; assigneeId: string; createdById: string; assigneeSecondary: string; status: "Open" | "Done"; notes: string; reminder: boolean; stage: string; source: string; doneOn?: string; log: Log[] };
 type EntityOption = { id: string; name: string; phone: string };
 
-const blank = (): Task => ({ id: "", title: "", type: "Call", linkKind: "Lead", linkId: "", linkName: "", phone: "", priority: "Medium", due: d(0), time: "11:00", assignee: "", assigneeId: "", assigneeSecondary: "", status: "Open", notes: "", reminder: false, stage: "", source: "", log: [] });
+const blank = (): Task => ({ id: "", title: "", type: "Call", linkKind: "Lead", linkId: "", linkName: "", phone: "", priority: "Medium", due: d(0), time: "11:00", assignee: "", assigneeId: "", createdById: "", assigneeSecondary: "", status: "Open", notes: "", reminder: false, stage: "", source: "", log: [] });
 
 const bucket = (t: Task) => (t.status === "Done" ? "done" : t.due < d(0) ? "overdue" : t.due === d(0) ? "today" : "upcoming");
 const daysLate = (t: Task) => Math.round((new Date(d(0)).getTime() - new Date(t.due).getTime()) / 864e5);
@@ -55,6 +60,7 @@ const apiToTask = (record: Record<string, unknown>): Task => {
     time: Number.isNaN(dueAt.getTime()) ? "11:00" : `${String(dueAt.getHours()).padStart(2, "0")}:${String(dueAt.getMinutes()).padStart(2, "0")}`,
     assignee: String(assignee?.fullName ?? legacyAssignee?.name ?? ""),
     assigneeId: String(assignee?._id ?? legacyAssignee?._id ?? record.assignedTo ?? record.assignedToUserId ?? ""),
+    createdById: String(record.createdBy ?? ""),
     assigneeSecondary: assignee ? `${String(assignee.employeeCode ?? "")}${assignee.designation ? ` · ${String(assignee.designation)}` : ""}` : "",
     status: record.status === "completed" ? "Done" : "Open",
     doneOn: record.completedAt ? String(record.completedAt).slice(0, 10) : undefined,
@@ -74,6 +80,7 @@ export default function FollowUpsPage() {
   const [employees, setEmployees] = useState<EmployeeOption[]>([]);
   const [leads, setLeads] = useState<EntityOption[]>([]);
   const [currentUserId, setCurrentUserId] = useState("");
+  const [currentUserRecordId, setCurrentUserRecordId] = useState("");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [requestError, setRequestError] = useState("");
@@ -83,6 +90,7 @@ export default function FollowUpsPage() {
   const [scope, setScope] = useState("mine");
   const [type, setType] = useState("all");
   const [draft, setDraft] = useState<Task>(blank());
+  const form = useForm<Task>({ defaultValues: blank(), resolver: zodResolver(followUpSchema) as unknown as Resolver<Task>, mode: "onSubmit" });
   const [formOpen, setFormOpen] = useState(false);
   const [viewId, setViewId] = useState<string | null>(null);
   const view = tasks.find((t) => t.id === viewId);
@@ -111,7 +119,9 @@ export default function FollowUpsPage() {
       code: String(item.employeeCode ?? ""), designation: String(item.designation ?? ""),
       department: String(item.department ?? ""), role: String(item.systemRole ?? ""),
     })));
-    setCurrentUserId(String(userResponse.data?.data?.user?.employeeId ?? userResponse.data?.data?.user?.id ?? userResponse.data?.data?.user?._id ?? ""));
+    const currentUser = userResponse.data?.data?.user;
+    setCurrentUserId(String(currentUser?.employeeId ?? currentUser?.id ?? currentUser?._id ?? ""));
+    setCurrentUserRecordId(String(currentUser?.id ?? currentUser?._id ?? ""));
     const leadItems = leadResponse.data?.data?.items;
     if (!Array.isArray(leadItems)) throw new Error("The server returned an invalid lead list.");
     const leadPages = Number(leadResponse.data?.data?.pagination?.pages) || 1;
@@ -138,8 +148,8 @@ export default function FollowUpsPage() {
   const customers = customerStore.customers.map((customer) => ({ id: customer.apiId ?? "", name: customer.name, phone: customer.phone })).filter((customer) => customer.id);
 
   const scoped = useMemo(
-    () => tasks.filter((t) => (scope === "team" || t.assigneeId === currentUserId) && (type === "all" || t.type === type) && `${t.title} ${t.linkName} ${t.phone}`.toLowerCase().includes(q.toLowerCase())),
-    [tasks, scope, type, q, currentUserId],
+    () => tasks.filter((t) => (scope === "team" || t.assigneeId === currentUserId || t.createdById === currentUserRecordId) && (type === "all" || t.type === type) && `${t.title} ${t.linkName} ${t.phone}`.toLowerCase().includes(q.toLowerCase())),
+    [tasks, scope, type, q, currentUserId, currentUserRecordId],
   );
   const by = (b: string) => scoped.filter((t) => bucket(t) === b).sort((a, c) => (b === "done" ? (c.doneOn ?? "").localeCompare(a.doneOn ?? "") : (a.due + a.time).localeCompare(c.due + c.time)));
   const lists = { overdue: by("overdue"), today: by("today"), upcoming: by("upcoming"), done: by("done") };
@@ -165,8 +175,8 @@ export default function FollowUpsPage() {
       ...extra,
     };
     const response = task.id
-      ? await api.patch(`/follow-ups/${task.id}`, payload)
-      : await api.post("/follow-ups", payload);
+      ? await api.patch(`/follow-ups/${task.id}`, payload, { suppressGlobalErrorToast: true })
+      : await api.post("/follow-ups", payload, { suppressGlobalErrorToast: true });
     const saved = apiToTask(response.data?.data?.item);
     setTasks((current) => task.id
       ? current.map((item) => item.id === saved.id ? saved : item)
@@ -183,38 +193,38 @@ export default function FollowUpsPage() {
     } catch (error) {
       const err = error as { userMessage?: string; message?: string };
       setRequestError(err.userMessage || err.message || "Could not update follow-up.");
+      handleApiFormError<Task>(error, { setError: form.setError, fallback: "Could not update follow-up." });
       return false;
     }
   };
   const complete = (id: string) => void updateTask(id, {}, { status: "completed" });
   const reopen = (id: string) => void updateTask(id, {}, { status: "pending" });
   const snooze = (id: string, days: number) => void updateTask(id, { due: d(days) });
-  const openForm = (task: Task) => { setDraft({ ...task }); setFormOpen(true); };
+  const openForm = (task: Task) => { setDraft({ ...task }); form.reset({ ...task }); setFormOpen(true); };
   const doneAndNext = async (task: Task) => {
     if (!await updateTask(task.id, {}, { status: "completed" })) return;
     setViewId(null);
     openForm({ ...blank(), title: `Follow up: ${task.linkName}`, type: task.type, linkKind: task.linkKind, linkId: task.linkId, linkName: task.linkName, phone: task.phone, assignee: task.assignee, assigneeId: employees.some((employee) => employee.id === task.assigneeId) ? task.assigneeId : "", assigneeSecondary: task.assigneeSecondary, due: d(3) });
   };
 
-  const set = (k: keyof Task) => (v: string) => setDraft((s) => ({ ...s, [k]: v }));
-  const error = !draft.title.trim() ? "Task title is required." : !draft.linkName.trim() ? "Add the lead / customer / project name." : !draft.due ? "Pick a due date." : "";
-  const save = async () => {
-    if (error) return;
+  const set = (k: keyof Task) => (v: string) => { setDraft((s) => ({ ...s, [k]: v })); form.setValue(k, v as never, { shouldDirty: true, shouldValidate: true }); };
+  const error = form.formState.errors.title?.message || form.formState.errors.linkName?.message || form.formState.errors.due?.message || "";
+  const save = form.handleSubmit(async () => {
     setSaving(true);
     setRequestError("");
     try {
       await saveTask(draft);
       setFormOpen(false);
     } catch (error) {
-      const err = error as { userMessage?: string; message?: string };
-      setRequestError(err.userMessage || err.message || "Could not save follow-up.");
+      const result = handleApiFormError<Task>(error, { setError: form.setError, fallback: "Could not save follow-up." });
+      setRequestError(result.hasFieldErrors ? "Correct the highlighted fields and try again." : "");
     } finally {
       setSaving(false);
     }
-  };
+  });
 
-  const mine = tasks.filter((t) => t.assigneeId === currentUserId && t.status === "Open");
-  const doneWeek = tasks.filter((t) => t.assigneeId === currentUserId && t.status === "Done" && (t.doneOn ?? "") >= d(-6)).length;
+  const mine = tasks.filter((t) => (t.assigneeId === currentUserId || t.createdById === currentUserRecordId) && t.status === "Open");
+  const doneWeek = tasks.filter((t) => (t.assigneeId === currentUserId || t.createdById === currentUserRecordId) && t.status === "Done" && (t.doneOn ?? "") >= d(-6)).length;
   const removeTask = async (task: Task) => {
     if (!window.confirm(`Delete task "${task.title}"?`)) return;
     setRequestError("");
@@ -316,29 +326,31 @@ export default function FollowUpsPage() {
       </Panel>
 
       <SideSheet open={formOpen} onOpenChange={setFormOpen} title={draft.id ? "Edit task" : "New task"} description="What needs to be done, for whom, and by when." error={error} busy={saving} saveLabel="Save task" onSave={() => void save()}>
+        <RequiredFieldLegend />
         <div className="grid gap-4 sm:grid-cols-2">
-          <TextField className="sm:col-span-2" label="Task" value={draft.title} onChange={set("title")} placeholder="Call to confirm site visit" />
+          <Controller control={form.control} name="title" render={({ fieldState }) => <div className="grid gap-2 sm:col-span-2"><FormFieldLabel htmlFor="task-title" required>Task</FormFieldLabel><Input id="task-title" value={draft.title} onChange={(e) => set("title")(e.target.value)} placeholder="Call to confirm site visit" className={`h-12 rounded-xl ${fieldState.error ? "border-rose-500" : ""}`} aria-invalid={!!fieldState.error} /><FieldError id="task-title-error">{fieldState.error?.message}</FieldError></div>} />
           <SelectField label="Type" value={draft.type} onChange={set("type")} options={TYPES} />
           <SelectField label="Priority" value={draft.priority} onChange={set("priority")} options={PRIORITIES} />
-          <SelectField label="Linked to" value={draft.linkKind} onChange={(value) => setDraft((current) => ({ ...current, linkKind: value, linkId: "", linkName: "", phone: "" }))} options={LINKS} />
-          {draft.linkKind === "Lead" || draft.linkKind === "Customer"
-            ? <label className="flex flex-col gap-2 text-sm font-semibold text-slate-800">{draft.linkKind} name
+          <SelectField label="Linked to" value={draft.linkKind} onChange={(value) => { setDraft((current) => ({ ...current, linkKind: value, linkId: "", linkName: "", phone: "" })); form.setValue("linkKind", value as Task["linkKind"], { shouldDirty: true }); form.setValue("linkName", "", { shouldDirty: true, shouldValidate: true }); }} options={LINKS} />
+          <Controller control={form.control} name="linkName" render={({ fieldState }) => <div className="grid gap-1">{draft.linkKind === "Lead" || draft.linkKind === "Customer"
+            ? <label className="flex flex-col gap-2 text-sm font-semibold text-slate-800">{draft.linkKind} name<RequiredIndicator />
                 <select value={draft.linkId} onChange={(event) => {
                   const options = draft.linkKind === "Lead" ? leads : customers;
                   const selected = options.find((option) => option.id === event.target.value);
                   setDraft((current) => ({ ...current, linkId: selected?.id ?? "", linkName: selected?.name ?? "", phone: selected?.phone ?? "" }));
+                  form.setValue("linkName", selected?.name ?? "", { shouldDirty: true, shouldValidate: true });
                 }} className="h-10 rounded-xl border border-slate-200 bg-white px-3 text-sm font-normal">
                   <option value="">Select {draft.linkKind.toLowerCase()}</option>
                   {(draft.linkKind === "Lead" ? leads : customers).map((option) => <option key={option.id} value={option.id}>{option.name}</option>)}
                 </select>
               </label>
-            : <TextField label={draft.linkKind === "IVR" ? "IVR contact" : "Project name"} value={draft.linkName} onChange={set("linkName")} placeholder={draft.linkKind === "IVR" ? "IVR contact" : "Project name"} />}
+            : <div className="grid gap-2"><FormFieldLabel htmlFor="task-link-name" required>{draft.linkKind === "IVR" ? "IVR contact" : "Project name"}</FormFieldLabel><Input id="task-link-name" value={draft.linkName} onChange={(event) => set("linkName")(event.target.value)} placeholder={draft.linkKind === "IVR" ? "IVR contact" : "Project name"} /></div>}<FieldError id="task-linkName-error">{fieldState.error?.message}</FieldError></div>} />
           <TextField label="Phone" type="tel" value={draft.phone} onChange={set("phone")} />
           <EmployeePicker label="Assigned to" value={draft.assigneeId} options={employees} includeUnassigned fallbackName={draft.assignee} fallbackSecondary={draft.assigneeSecondary} onChange={(assigneeId) => {
             const selected = employees.find((employee) => employee.id === assigneeId);
             setDraft((current) => ({ ...current, assigneeId, assignee: selected?.name ?? "", assigneeSecondary: selected ? `${selected.code}${selected.designation ? ` · ${selected.designation}` : ""}` : "" }));
           }} />
-          <TextField label="Due date" type="date" value={draft.due} onChange={set("due")} />
+          <Controller control={form.control} name="due" render={({ fieldState }) => <div className="grid gap-2"><FormFieldLabel htmlFor="task-due" required>Due date</FormFieldLabel><Input id="task-due" type="date" value={draft.due} onChange={(event) => set("due")(event.target.value)} className={fieldState.error ? "border-rose-500" : ""} aria-invalid={!!fieldState.error} /><FieldError id="task-due-error">{fieldState.error?.message}</FieldError></div>} />
           <TextField label="Time" type="time" value={draft.time} onChange={set("time")} />
           <label className="flex items-center gap-2 text-sm text-slate-700"><input type="checkbox" checked={draft.reminder} onChange={(event) => setDraft((current) => ({ ...current, reminder: event.target.checked }))} className="h-4 w-4 rounded border-slate-300" />Reminder</label>
           <div className="sm:col-span-2"><AreaField label="Notes" rows={4} value={draft.notes} onChange={set("notes")} placeholder="What to say, what to carry, what the customer asked…" /></div>

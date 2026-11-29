@@ -9,6 +9,9 @@ import { Eye, Layers, Pencil, Plus, Users } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import DataPagination, { usePagination } from "@/components/common/data-pagination";
+import { useForm, type Resolver } from "react-hook-form";
+import { zodResolver } from "@hookform/resolvers/zod";
+import { salaryStructureSchema } from "@/lib/validation/phase13";
 
 const SAMPLE = 30000;
 const split = (st: Structure, gross: number) => { const basic = Math.round((gross * st.basic) / 100), hra = Math.round((gross * st.hra) / 100), conv = st.conv; return { basic, hra, conv, special: Math.max(0, gross - basic - hra - conv) }; };
@@ -17,13 +20,14 @@ export default function SalaryStructurePage() {
   const [s, update] = useHr();
   const blank: Structure = { id: 0, name: "", basic: 50, hra: 20, conv: 1600, pf: true, esi: true };
   const [draft, setDraft] = useState<Structure>(blank);
+  const validation = useForm<Structure>({ defaultValues: blank, resolver: zodResolver(salaryStructureSchema) as unknown as Resolver<Structure>, mode: "onSubmit" });
   const [open, setOpen] = useState(false);
   const [viewStructure, setViewStructure] = useState<Structure | null>(null);
   const set = (k: keyof Structure) => (v: string) => setDraft((x) => ({ ...x, [k]: k === "name" ? v : k === "pf" || k === "esi" ? v === "Yes" : Number(v) }));
   const sp = split(draft, SAMPLE);
-  const error = !draft.name.trim() ? "Structure name is required." : draft.basic + draft.hra > 100 ? "Basic % + HRA % cannot exceed 100." : draft.basic < 30 ? "Basic below 30% of gross can create PF / labour-law issues." : sp.special < 0 ? "Components exceed gross." : "";
-  const save = () => {
-    if (error) return;
+  const error = String(Object.values(validation.formState.errors)[0]?.message ?? "");
+  const save = async () => {
+    validation.reset(draft); if (!(await validation.trigger())) return;
     update((st) => ({ ...st, structures: draft.id ? st.structures.map((x) => (x.id === draft.id ? draft : x)) : [...st.structures, { ...draft, id: Date.now() }] }));
     setOpen(false);
   };
@@ -33,7 +37,7 @@ export default function SalaryStructurePage() {
   return (
     <div className="!space-y-2">
       <PageHeader title="Salary structure" subtitle="Define how gross salary splits into basic, HRA and allowances, and which deductions apply.">
-        <Button size="lg" className={darkBtn} onClick={() => { setDraft(blank); setOpen(true); }}><Plus /> Add structure</Button>
+        <Button size="lg" className={darkBtn} onClick={() => { setDraft(blank); validation.reset(blank); setOpen(true); }}><Plus /> Add structure</Button>
       </PageHeader>
 
       <div className="grid gap-4 md:grid-cols-3">

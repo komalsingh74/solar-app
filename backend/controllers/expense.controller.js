@@ -7,6 +7,7 @@ import SolarProject from "../models/SolarProject.js";
 import AppError from "../utils/AppError.js";
 import asyncHandler from "../utils/asyncHandler.js";
 import nextSequence from "../services/nextSequence.js";
+import { assertPermission } from "../middleware/requirePermission.js";
 
 const validId = mongoose.isValidObjectId;
 const pageParams = (query) => ({ page: Math.max(1, Number.parseInt(query.page, 10) || 1), limit: Math.min(100, Math.max(1, Number.parseInt(query.limit, 10) || 20)) });
@@ -45,6 +46,13 @@ export const listExpenses = asyncHandler(async (req, res) => {
 
 export const createExpense = asyncHandler(async (req, res) => {
   const body = req.body ?? {};
+  if (
+    body.receipt &&
+    typeof body.receipt === "object" &&
+    ["url", "publicId", "name"].some((field) => Boolean(body.receipt[field]))
+  ) {
+    assertPermission(req, "expenses.upload-receipt");
+  }
   if (typeof body.title !== "string" || !body.title.trim()) throw new AppError("Expense title is required", 400, "REQUIRED_FIELDS");
   if (!validId(body.categoryId) || !await Category.exists({ _id: body.categoryId, status: "Active", group: { $regex: /^expense$/i } })) throw new AppError("Select an active expense category", 400, "INVALID_CATEGORY");
   if (body.projectId && (!validId(body.projectId) || !await SolarProject.exists({ _id: body.projectId, isActive: true }))) throw new AppError("Select an active solar project", 400, "INVALID_PROJECT");
@@ -71,6 +79,12 @@ export const updateExpenseStatus = asyncHandler(async (req, res) => {
   const expense = await Expense.findById(req.params.id);
   if (!expense) throw new AppError("Expense not found", 404, "EXPENSE_NOT_FOUND");
   if (!transitions[expense.status]?.includes(status)) throw new AppError("This expense status transition is not allowed", 409, "INVALID_TRANSITION");
+  const transitionPermissions = {
+    approved: "expenses.approve",
+    rejected: "expenses.reject",
+    paid: "expenses.mark-paid",
+  };
+  assertPermission(req, transitionPermissions[status]);
   expense.status = status;
   expense.updatedBy = req.auth.userId;
   await expense.save();

@@ -2,12 +2,14 @@
 
 import { IndianRupee, Receipt, UserCheck } from "lucide-react";
 import { MasterPage, inr, type MasterConfig } from "@/components/master/master-page";
+import { expenseCategorySchema } from "@/lib/validation/expense-category";
 
 const cfg: MasterConfig = {
   title: "Expense category master",
   subtitle: "Travel, installation labour, transport and other expense categories.",
   addLabel: "Add category", entity: "category",
   endpoint: "/masters/expense-categories",
+  schema: expenseCategorySchema,
   fromApi: (item) => ({
     id: String(item._id),
     name: String(item.categoryName ?? ""),
@@ -44,7 +46,7 @@ const cfg: MasterConfig = {
     label: "Details",
     fields: [
       { key: "name", label: "Category name", span: true, required: true, placeholder: "Installation labour" },
-      { key: "group", label: "Group", type: "select", creatable: true, options: ["Project", "Office", "Vehicle"] },
+      { key: "group", label: "Group", type: "select", required: true, creatable: true, options: ["Project", "Office", "Vehicle"] },
       { key: "budget", label: "Monthly budget (₹)", type: "number" },
       { key: "receipt", label: "Receipt required", type: "select", options: ["Yes", "No"] },
       { key: "status", label: "Status", type: "select", options: ["Active", "Inactive"] },

@@ -2,12 +2,14 @@
 
 import { MapPin, UserCheck, Warehouse } from "lucide-react";
 import { MasterPage, type MasterConfig } from "@/components/master/master-page";
+import { warehouseSchema } from "@/lib/validation/warehouse";
 
 const cfg: MasterConfig = {
   title: "Warehouse Master",
   subtitle: "Create and maintain warehouses, office stores and site stock locations.",
   addLabel: "Add warehouse", entity: "warehouse",
   endpoint: "/masters/warehouses",
+  schema: warehouseSchema,
   fromApi: (item) => ({
     id: String(item._id),
     name: String(item.locationName ?? ""),

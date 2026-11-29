@@ -15,6 +15,11 @@ import DataPagination from "@/components/common/data-pagination";
 import api from "@/lib/api";
 import Loader from "@/components/common/Loader";
 import EmployeePicker, { type EmployeeOption } from "@/components/hr/employee-picker";
+import { useForm, type Resolver } from "react-hook-form";
+import { zodResolver } from "@hookform/resolvers/zod";
+import { employeeSchema } from "@/lib/validation/hr";
+import { FieldError, RequiredIndicator } from "@/components/forms/form-field";
+import { handleApiFormError } from "@/lib/api-error";
 
 const certTone: Record<string, Tone> = { Valid: "green", Expiring: "amber", Expired: "red", "—": "slate" };
 const mask = (s: string) => (s ? "••••" + s.slice(-4) : "—");
@@ -48,6 +53,7 @@ export default function EmployeesPage() {
   const [pageSize, setPageSize] = useState(10);
   const blank = (): EmployeeRecord => ({ id: "", code: "", name: "", phone: "", email: "", dept: "Sales", designation: "", type: "Full-time", joined: d(0), status: "Active", reportsTo: "", reportsToId: "", shift: "General", role: "Employee", structure: "Staff", gross: 0, pan: "", uan: "", bank: "", accNo: "", ifsc: "", licenceExpiry: "", safetyExpiry: "" });
   const [draft, setDraft] = useState<EmployeeRecord>(blank());
+  const validation = useForm<EmployeeRecord>({ defaultValues: blank(), resolver: zodResolver(employeeSchema) as unknown as Resolver<EmployeeRecord>, mode: "onSubmit" });
   const [formOpen, setFormOpen] = useState(false);
   const [viewId, setViewId] = useState<string | null>(null);
   const view = employees.find((e) => e.id === viewId);
@@ -80,8 +86,8 @@ export default function EmployeesPage() {
   const totalPages = Math.max(1, Math.ceil(rows.length / pageSize));
   const currentPage = Math.min(page, totalPages);
   const paginatedRows = rows.slice((currentPage - 1) * pageSize, currentPage * pageSize);
-  const set = (k: keyof EmployeeRecord) => (v: string) => setDraft((x) => ({ ...x, [k]: k === "gross" ? Number(v) : v }));
-  const openForm = (e: EmployeeRecord) => { setDraft({ ...e }); setFormOpen(true); };
+  const set = (k: keyof EmployeeRecord) => (v: string) => { setDraft((x) => ({ ...x, [k]: k === "gross" ? Number(v) : v })); validation.setValue(k, (k === "gross" ? Number(v) : v) as never, { shouldValidate: validation.formState.isSubmitted }); };
+  const openForm = (e: EmployeeRecord) => { setDraft({ ...e }); validation.reset(e); setFormOpen(true); };
   const error = !draft.name.trim() || !draft.phone.trim() ? "Name and phone are required." : !Number.isFinite(draft.gross) || draft.gross < 0 ? "Enter a non-negative monthly gross salary." : "";
   const save = async () => {
     if (error) return;
@@ -97,7 +103,7 @@ export default function EmployeesPage() {
         heightSafetyTrainingExpiry: draft.safetyExpiry || null, salaryStructure: draft.structure,
         monthlyGrossSalary: draft.gross, bankName: draft.bank, accountNumber: draft.accNo, ifsc: draft.ifsc,
       };
-      const response = draft.id ? await api.patch(`/employees/${draft.id}`, payload) : await api.post("/employees", payload);
+      const response = draft.id ? await api.patch(`/employees/${draft.id}`, payload, { suppressGlobalErrorToast: true }) : await api.post("/employees", payload, { suppressGlobalErrorToast: true });
       const saved = fromApi(response.data?.data?.item);
       setEmployees((current) => draft.id
         ? current.map((employee) => employee.id === saved.id ? saved : employee)
@@ -105,8 +111,8 @@ export default function EmployeesPage() {
       if (!draft.id) setPage(1);
       setFormOpen(false);
     } catch (error) {
-      const err = error as { userMessage?: string; message?: string };
-      setRequestError(err.userMessage || err.message || "Could not save employee.");
+      const result = handleApiFormError(error, { setError: validation.setError, fallback: "Could not save employee." });
+      setRequestError(result.hasFieldErrors ? "Correct the highlighted fields and try again." : result.message);
     } finally {
       setSaving(false);
     }
@@ -168,7 +174,7 @@ export default function EmployeesPage() {
         />
       </Panel>
 
-      <SideSheet open={formOpen} onOpenChange={setFormOpen} title={draft.id ? "Edit employee" : "New employee"} description="This record feeds attendance, payroll, shifts and crews." error={error} busy={saving} saveLabel="Save employee" onSave={() => void save()}>
+      <SideSheet open={formOpen} onOpenChange={setFormOpen} title={draft.id ? "Edit employee" : "New employee"} description="This record feeds attendance, payroll, shifts and crews." error={error} busy={saving} saveLabel="Save employee" onSave={() => void validation.handleSubmit(save)()}>
         <Tabs defaultValue="personal">
           <TabsList className={tabsListCls}>
             <TabsTrigger value="personal" className={tabCls}>Personal</TabsTrigger>
@@ -176,15 +182,15 @@ export default function EmployeesPage() {
             <TabsTrigger value="pay" className={tabCls}>Payroll & bank</TabsTrigger>
           </TabsList>
           <TabsContent value="personal" className="grid gap-4 sm:grid-cols-2">
-            <TextField className="sm:col-span-2" label="Full name" value={draft.name} onChange={set("name")} placeholder="Rohit Sharma" />
-            <TextField label="Phone" type="tel" value={draft.phone} onChange={set("phone")} />
-            <TextField label="Email" type="email" value={draft.email} onChange={set("email")} />
+            <div className="sm:col-span-2"><TextField label={<>Full name<RequiredIndicator /></>} value={draft.name} onChange={set("name")} placeholder="Rohit Sharma" /><FieldError id="employee-name-error">{validation.formState.errors.name?.message}</FieldError></div>
+            <div><TextField label={<>Phone<RequiredIndicator /></>} type="tel" value={draft.phone} onChange={set("phone")} /><FieldError id="employee-phone-error">{validation.formState.errors.phone?.message}</FieldError></div>
+            <div><TextField label="Email" type="email" value={draft.email} onChange={set("email")} /><FieldError id="employee-email-error">{validation.formState.errors.email?.message}</FieldError></div>
             <TextField label="PAN" value={draft.pan} onChange={set("pan")} />
             <TextField label="UAN (PF)" value={draft.uan} onChange={set("uan")} />
           </TabsContent>
           <TabsContent value="job" className="grid gap-4 sm:grid-cols-2">
             <label className="grid gap-1.5 text-sm font-medium text-slate-700">Employee code<input readOnly value={draft.code || "Generated when saved"} className="h-10 rounded-lg border border-slate-200 bg-slate-50 px-3 text-sm text-slate-600" /></label>
-            <TextField label="Joining date" type="date" value={draft.joined} onChange={set("joined")} />
+            <div><TextField label="Joining date" type="date" value={draft.joined} onChange={set("joined")} /><FieldError id="employee-joined-error">{validation.formState.errors.joined?.message}</FieldError></div>
             <SelectField label="Department" value={draft.dept} onChange={set("dept")} options={["Sales", "Installation", "Service", "Purchase", "Accounts", "HR", "Management", "Other"]} />
             <TextField label="Designation" value={draft.designation} onChange={set("designation")} />
             <SelectField label="Employment type" value={draft.type} onChange={set("type")} options={["Full-time", "Part-time", "Contract", "Temporary"]} />

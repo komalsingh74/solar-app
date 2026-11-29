@@ -3,6 +3,7 @@ import Employee from "../models/hrms/Employee.js";
 import User from "../models/userSchema.js";
 import AppError from "../utils/AppError.js";
 import asyncHandler from "../utils/asyncHandler.js";
+import { assignInitialEmployeeUserRole } from "../services/roleAssignment.service.js";
 
 const departments = ["Sales", "Installation", "Service", "Purchase", "Accounts", "HR", "Management", "Other"];
 const employmentTypes = ["Full-time", "Part-time", "Contract", "Temporary"];
@@ -118,6 +119,15 @@ export const createEmployee = asyncHandler(async (req, res) => {
   }
   const populated = await populateReportsTo(Employee.findById(item._id));
   res.status(201).json({ success: true, data: { item: populated } });
+});
+
+export const assignEmployeeUserRole = asyncHandler(async (req, res) => {
+  const { roleId } = req.body || {};
+  const data = await assignInitialEmployeeUserRole({
+    employeeId: req.params.employeeId,
+    roleId,
+  });
+  return res.json({ success: true, data });
 });
 
 export const updateEmployee = asyncHandler(async (req, res) => {

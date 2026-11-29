@@ -9,6 +9,9 @@ import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
+import { useForm, type Resolver } from "react-hook-form";
+import { zodResolver } from "@hookform/resolvers/zod";
+import { salesAutomationDealSchema } from "@/lib/validation/phase13";
 
 const COLS: { stage: string; tone: Tone }[] = [
   { stage: "New", tone: "slate" }, { stage: "Contacted", tone: "indigo" }, { stage: "Site visit", tone: "amber" },
@@ -44,6 +47,7 @@ export default function SalesAutomationPage() {
   const [deals, setDeals] = useState<Deal[]>(SEED);
   const [done, setDone] = useState<number[]>([]);
   const [deal, setDeal] = useState<Deal>(SEED[0]);
+  const validation = useForm<Pick<Deal, "stage" | "lostReason">>({ defaultValues: { stage: SEED[0].stage, lostReason: "" }, resolver: zodResolver(salesAutomationDealSchema) as unknown as Resolver<Pick<Deal, "stage" | "lostReason">>, mode: "onSubmit" });
   const [dealOpen, setDealOpen] = useState(false);
   const [rulesOpen, setRulesOpen] = useState(false);
   const [on, setOn] = useState<boolean[]>([true, true, true, true]);
@@ -54,10 +58,9 @@ export default function SalesAutomationPage() {
   const max = lost[0][1];
   const openDeals = deals.filter((x) => !["Won", "Lost"].includes(x.stage)).length;
   const won = deals.filter((x) => x.stage === "Won").length;
-  const invalid = deal.stage === "Lost" && !deal.lostReason;
-
-  const save = () => {
-    if (invalid) return;
+  const save = async () => {
+    validation.reset({ stage: deal.stage as "New" | "Contacted" | "Site visit" | "Quoted" | "Won" | "Lost", lostReason: deal.lostReason });
+    if (!(await validation.trigger())) return;
     setDeals((p) => p.map((x) => (x.id === deal.id ? deal : x)));
     setDealOpen(false);
   };
@@ -85,7 +88,7 @@ export default function SalesAutomationPage() {
               </div>
               <div className="space-y-2.5">
                 {items.map((x) => (
-                  <button key={x.id} onClick={() => { setDeal({ ...x }); setDealOpen(true); }} className="block w-full rounded-xl border border-slate-200 bg-white p-3 text-left transition hover:border-indigo-300 hover:shadow-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring">
+                  <button key={x.id} onClick={() => { setDeal({ ...x }); validation.reset({ stage: x.stage as "New" | "Contacted" | "Site visit" | "Quoted" | "Won" | "Lost", lostReason: x.lostReason }); setDealOpen(true); }} className="block w-full rounded-xl border border-slate-200 bg-white p-3 text-left transition hover:border-indigo-300 hover:shadow-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring">
                     <p className="font-semibold">{x.name}</p>
                     <p className="text-sm text-muted-foreground">{x.meta}</p>
                   </button>
@@ -146,10 +149,11 @@ export default function SalesAutomationPage() {
           <div className="min-h-0 flex-1 space-y-4 overflow-y-auto py-1">
             <SelectField label="Pipeline stage" value={deal.stage} onChange={(v) => setDeal({ ...deal, stage: v })} options={ALL_STAGES} />
             {deal.stage === "Lost" && <SelectField label="Lost reason" value={deal.lostReason} onChange={(v) => setDeal({ ...deal, lostReason: v })} options={LOST_REASONS} placeholder="Select a reason" />}
+            {validation.formState.errors.lostReason?.message && <p role="alert" className="text-sm text-rose-600">{validation.formState.errors.lostReason.message}</p>}
           </div>
           <DialogFooter className="shrink-0 flex-row flex-wrap items-center justify-end">
             <Button variant="outline" size="lg" className="h-10 rounded-xl border-slate-200 px-4" onClick={() => setDealOpen(false)}>Cancel</Button>
-            <Button size="lg" className="h-10 rounded-xl bg-slate-950 px-4 text-white shadow-sm hover:bg-slate-800" disabled={invalid} onClick={save}>Update stage</Button>
+            <Button size="lg" className="h-10 rounded-xl bg-slate-950 px-4 text-white shadow-sm hover:bg-slate-800" onClick={() => void save()}>Update stage</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

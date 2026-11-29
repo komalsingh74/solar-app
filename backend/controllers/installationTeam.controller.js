@@ -4,8 +4,16 @@ import Employee from "../models/hrms/Employee.js";
 import SolarProject from "../models/SolarProject.js";
 import AppError from "../utils/AppError.js";
 import asyncHandler from "../utils/asyncHandler.js";
+import { assertPermission } from "../middleware/requirePermission.js";
 
 const validId = mongoose.isValidObjectId;
+const sameValue = (left, right) => String(left ?? "") === String(right ?? "");
+const sameIdSet = (left = [], right = []) => {
+  const leftIds = left.map(String).sort();
+  const rightIds = right.map(String).sort();
+  return leftIds.length === rightIds.length
+    && leftIds.every((id, index) => id === rightIds[index]);
+};
 const populateTeam = (query) => query
   .populate("lead", "fullName employeeCode designation department systemRole phone")
   .populate("leadUserId", "name phone role")
@@ -69,7 +77,9 @@ export const listInstallationTeams = asyncHandler(async (_req, res) => {
 });
 
 export const createInstallationTeam = asyncHandler(async (req, res) => {
-  const item = await InstallationTeam.create(await prepareTeam(req.body, req.auth.userId, null));
+  assertPermission(req, "installation-teams.assign");
+  const values = await prepareTeam(req.body, req.auth.userId, null);
+  const item = await InstallationTeam.create(values);
   const populated = await populateTeam(InstallationTeam.findById(item._id));
   res.status(201).json({ success: true, data: { item: populated } });
 });
@@ -78,7 +88,22 @@ export const updateInstallationTeam = asyncHandler(async (req, res) => {
   if (!validId(req.params.id)) throw new AppError("Invalid team ID", 400, "INVALID_ID");
   const item = await InstallationTeam.findOne({ _id: req.params.id, isActive: true });
   if (!item) throw new AppError("Installation team not found", 404, "TEAM_NOT_FOUND");
-  Object.assign(item, await prepareTeam(req.body, req.auth.userId, item));
+  const body = req.body ?? {};
+  const requestedMembers = body.memberIds ?? item.members.map(String);
+  const requestedLead = body.leadId ?? item.lead;
+  const requestedProject = Object.hasOwn(body, "projectId")
+    ? body.projectId || null
+    : item.project;
+  if (
+    (Array.isArray(requestedMembers) && !sameIdSet(item.members, requestedMembers)) ||
+    !sameValue(item.lead, requestedLead) ||
+    item.leadUserId != null ||
+    !sameValue(item.project, requestedProject)
+  ) {
+    assertPermission(req, "installation-teams.assign");
+  }
+  const values = await prepareTeam(body, req.auth.userId, item);
+  Object.assign(item, values);
   await item.save();
   const populated = await populateTeam(InstallationTeam.findById(item._id));
   res.json({ success: true, data: { item: populated } });

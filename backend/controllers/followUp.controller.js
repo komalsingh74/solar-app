@@ -5,10 +5,35 @@ import Employee from "../models/hrms/Employee.js";
 import User from "../models/userSchema.js";
 import AppError from "../utils/AppError.js";
 import asyncHandler from "../utils/asyncHandler.js";
+import { assertPermission } from "../middleware/requirePermission.js";
 
 const types = ["Call", "WhatsApp", "Visit", "Email", "Task", "Site visit", "Quotation follow-up", "Payment reminder", "Document collection"];
 const priorities = ["High", "Medium", "Low"];
 const statuses = ["pending", "completed", "cancelled"];
+const sameValue = (left, right) => String(left ?? "") === String(right ?? "");
+
+const assignmentChanged = (existing, values) => (
+  Object.hasOwn(values, "assignedTo") &&
+  (
+    !sameValue(existing.assignedTo, values.assignedTo) ||
+    (
+      Object.hasOwn(values, "assignedToUserId") &&
+      !sameValue(existing.assignedToUserId, values.assignedToUserId)
+    )
+  )
+);
+
+const authorizeTaskChanges = (req, existing, values) => {
+  if (assignmentChanged(existing, values)) {
+    assertPermission(req, "follow-ups.assign");
+  }
+  if (
+    Object.hasOwn(req.body, "status") &&
+    !sameValue(existing.status, req.body.status)
+  ) {
+    assertPermission(req, "follow-ups.change-status");
+  }
+};
 
 const prepareTask = async (body, userId, existing) => {
   if (!body || typeof body !== "object" || Array.isArray(body)) throw new AppError("A JSON object is required", 400, "INVALID_BODY");
@@ -56,7 +81,7 @@ const prepareTask = async (body, userId, existing) => {
 
 const taskScope = (req, employeeId) => {
   const filter = {};
-  if (!["Admin", "SuperAdmin"].includes(req.auth.role)) {
+  if (req.auth.role !== "admin" && req.auth.isSuperAdmin !== true) {
     filter.$and = [{
       $or: [
         ...(employeeId ? [{ assignedTo: employeeId }] : []),
@@ -135,6 +160,7 @@ const toFollowUp = (values) => ({
 
 export const createFollowUpTask = asyncHandler(async (req, res) => {
   const values = await prepareTask(req.body, req.auth.userId, null);
+  if (values.assignedTo) assertPermission(req, "follow-ups.assign");
   const item = await FollowUp.create(toFollowUp(values));
   await item.populate("assignedTo", "fullName employeeCode designation systemRole");
   res.status(201).json({ success: true, data: { item } });
@@ -147,6 +173,7 @@ export const updateFollowUpTask = asyncHandler(async (req, res) => {
   const followUp = await FollowUp.findOne(filter);
   if (followUp) {
     const values = await prepareTask(req.body, req.auth.userId, followUp);
+    authorizeTaskChanges(req, followUp, values);
     const mapped = toFollowUp(values);
     if (req.body.source === "IVR") {
       delete mapped.leadId;
@@ -179,6 +206,7 @@ export const updateFollowUpTask = asyncHandler(async (req, res) => {
   const legacy = await FollowUpTask.findOne(filter);
   if (!legacy) throw new AppError("Task not found", 404, "TASK_NOT_FOUND");
   const values = await prepareTask(req.body, req.auth.userId, legacy);
+  authorizeTaskChanges(req, legacy, values);
   if (Object.hasOwn(req.body, "status")) {
     values.status = req.body.status;
     values.completedAt = req.body.status === "completed" ? new Date() : null;

@@ -7,6 +7,9 @@ import { calcSlip, monthKey, monthLabel, useHr, type Settings } from "@/componen
 import { useState, type ReactNode } from "react";
 import { CalendarClock, Check } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { useForm, type Resolver } from "react-hook-form";
+import { zodResolver } from "@hookform/resolvers/zod";
+import { statutorySettingsSchema } from "@/lib/validation/phase13";
 
 function Toggle({ on, onChange, label }: { on: boolean; onChange: (v: boolean) => void; label: string }) {
   return (
@@ -30,6 +33,7 @@ function Section({ title, hint, on, onToggle, children }: { title: string; hint:
 export default function StatutoryPage() {
   const [s, update] = useHr();
   const [draft, setDraft] = useState<Settings | null>(null);
+  const validation = useForm<Settings>({ defaultValues: s.settings, resolver: zodResolver(statutorySettingsSchema) as unknown as Resolver<Settings>, mode: "onSubmit" });
   const [sample, setSample] = useState("25000");
   const [sampleStruct, setSampleStruct] = useState("");
   const cur = draft ?? s.settings;
@@ -38,7 +42,8 @@ export default function StatutoryPage() {
   const num = (k: keyof Settings) => (v: string) => set(k, Number(v) as never);
   const txt = (k: keyof Settings) => (v: string) => set(k, v as never);
 
-  const error = [cur.pfRate, cur.esiRate, cur.esiEmployerRate].some((r) => r < 0 || r > 100) ? "Rates must be between 0 and 100." : cur.pfCeilingOn && cur.pfCeiling <= 0 ? "Enter the PF wage ceiling." : !cur.company.trim() ? "Company name is required." : "";
+  const error = String(Object.values(validation.formState.errors).find((issue) => issue)?.message ?? "");
+  const save = async () => { validation.reset(cur); if (!(await validation.trigger())) return; update((st) => ({ ...st, settings: cur })); setDraft(null); };
 
   const gross = Number(sample) || 0;
   const struct = sampleStruct || s.structures[0]?.name || "";
@@ -55,7 +60,7 @@ export default function StatutoryPage() {
         <div className="flex flex-wrap items-center gap-3">
           {!dirty && <span className="inline-flex items-center gap-1.5 text-sm text-green-700"><Check size={16} /> All changes saved</span>}
           {dirty && <Button variant="outline" size="lg" className={outBtn} onClick={() => setDraft(null)}>Discard</Button>}
-          <Button size="lg" className={darkBtn} disabled={!dirty || Boolean(error)} onClick={() => { update((st) => ({ ...st, settings: cur })); setDraft(null); }}>Save changes</Button>
+          <Button size="lg" className={darkBtn} disabled={!dirty} onClick={() => void save()}>Save changes</Button>
         </div>
       </PageHeader>
       {error && <p className="rounded-xl bg-red-50 p-3 text-sm text-red-700">{error}</p>}

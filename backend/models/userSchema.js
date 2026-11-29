@@ -50,6 +50,12 @@ const userSchema = new mongoose.Schema(
       required: true,
     },
 
+    roleId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Role",
+      default: null,
+    },
+
     departmentId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "Department",
@@ -67,9 +73,13 @@ const userSchema = new mongoose.Schema(
       default: [],
     },
 
+    inviteTokenHash: { type: String, default: null, select: false },
+    inviteExpiresAt: { type: Date, default: null },
+    invitedAt: { type: Date, default: null },
+
     status: {
       type: String,
-      enum: ["Active", "Inactive", "Suspended"],
+      enum: ["Active", "Inactive", "Suspended", "Invited"],
       default: "Active",
     },
 

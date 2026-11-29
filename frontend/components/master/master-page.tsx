@@ -1,10 +1,14 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { FormProvider, Controller, useForm, type Resolver } from "react-hook-form";
+import { zodResolver } from "@hookform/resolvers/zod";
+import type { ZodType } from "zod";
 import { ArrowDown, ArrowUp, ArrowUpDown, Eye, Pencil, Plus, Search, Trash2 } from "lucide-react";
 import { Chip, StatusBadge, Tone, ViewDialog } from "@/components/ui/page-layout";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
@@ -15,6 +19,8 @@ import DataPagination from "@/components/common/data-pagination";
 import Loader from "@/components/common/Loader";
 import api from "@/lib/api";
 import { showSuccess } from "@/lib/toast";
+import { handleApiFormError } from "@/lib/api-error";
+import { FieldError, FormFieldLabel, RequiredFieldLegend } from "@/components/forms/form-field";
 
 export const card = "rounded-2xl border border-slate-200 bg-white shadow-none";
 export const darkBtn = "h-10 rounded-xl bg-slate-950 px-4 text-white shadow-sm hover:bg-slate-800";
@@ -42,6 +48,7 @@ export type MasterConfig = {
   searchKeys: string[]; searchPlaceholder: string;
   filterKey?: string; filterOptions?: string[]; filterAll?: string;
   tones?: Record<string, Tone>;
+  schema?: ZodType;
 };
 
 function FieldBox({ label, className = "", children }: { label: string; className?: string; children: ReactNode }) {
@@ -81,6 +88,11 @@ export function MasterPage({ cfg }: { cfg: MasterConfig }) {
   const [extras, setExtras] = useState<Record<string, string[]>>({});
   const [adding, setAdding] = useState<string | null>(null);
   const [newVal, setNewVal] = useState("");
+  const formMethods = useForm<Row>({
+    defaultValues: blank,
+    mode: "onSubmit",
+    resolver: cfg.schema ? zodResolver(cfg.schema as never) as unknown as Resolver<Row> : undefined,
+  });
 
   const tones: Record<string, Tone> = { Active: "green", Inactive: "amber", ...cfg.tones };
   const serverFilter = cfg.filterKey === "status" ? filter : "all";
@@ -167,6 +179,7 @@ export function MasterPage({ cfg }: { cfg: MasterConfig }) {
     if (!row.id) {
       setDetailBusy(false);
       setDraft({ ...blank });
+      formMethods.reset({ ...blank });
       setOpen(true);
       return;
     }
@@ -176,7 +189,10 @@ export function MasterPage({ cfg }: { cfg: MasterConfig }) {
     setDetailBusy(true);
     try {
       const record = await fetchRecord(row.id);
-      if (requestId === detailRequestId.current) setDraft(record);
+      if (requestId === detailRequestId.current) {
+        setDraft(record);
+        formMethods.reset(record);
+      }
     } catch (error) {
       const err = error as { userMessage?: string; message?: string };
       if (requestId === detailRequestId.current) {
@@ -233,26 +249,35 @@ export function MasterPage({ cfg }: { cfg: MasterConfig }) {
     return [...uniqueOptions.values()];
   };
   const invalid = allFields.some((f) => f.required && !String(draft[f.key] ?? "").trim());
-  const save = async () => {
-    if (invalid || detailBusy || detailFailed) return;
+  const save = async (values: Row = draft) => {
+    if ((!cfg.schema && invalid) || detailBusy || detailFailed) return;
     setSaving(true);
     setRequestError("");
-    const isEditing = Boolean(draft.id);
+    const isEditing = Boolean(values.id);
     try {
-      const response = draft.id
-        ? await api.patch(`${cfg.endpoint}/${draft.id}`, cfg.toApi(draft))
-        : await api.post(cfg.endpoint, cfg.toApi(draft));
+      const requestConfig = cfg.schema ? { suppressGlobalErrorToast: true } : undefined;
+      const response = values.id
+        ? await api.patch(`${cfg.endpoint}/${values.id}`, cfg.toApi(values), requestConfig)
+        : await api.post(cfg.endpoint, cfg.toApi(values), requestConfig);
       const saved = cfg.fromApi(response.data?.data?.item);
-      setList((current) => draft.id
-        ? current.map((row) => row.id === draft.id ? saved : row)
+      setList((current) => values.id
+        ? current.map((row) => row.id === values.id ? saved : row)
         : [saved, ...current]);
       setPage(1);
       setOpen(false);
       const entity = cfg.entity.charAt(0).toUpperCase() + cfg.entity.slice(1);
       showSuccess(`${entity} ${isEditing ? "updated" : "added"} successfully.`);
     } catch (error) {
-      const err = error as { userMessage?: string; message?: string };
-      setRequestError(err.userMessage || err.message || `Could not save ${cfg.entity}.`);
+      if (cfg.schema) {
+        const result = handleApiFormError<Row>(error, {
+          setError: formMethods.setError,
+          fallback: `Could not save ${cfg.entity}.`,
+        });
+        setRequestError(result.hasFieldErrors ? "Correct the highlighted fields and try again." : "");
+      } else {
+        const err = error as { userMessage?: string; message?: string };
+        setRequestError(err.userMessage || err.message || `Could not save ${cfg.entity}.`);
+      }
     } finally {
       setSaving(false);
     }
@@ -329,6 +354,41 @@ export function MasterPage({ cfg }: { cfg: MasterConfig }) {
     );
   };
 
+  const renderValidatedField = (f: Field) => {
+    const span = f.span || f.type === "textarea" ? "sm:col-span-2" : "";
+    const id = `${cfg.entity}-${f.key}`;
+    return (
+      <Controller
+        key={f.key}
+        name={f.key}
+        control={formMethods.control}
+        render={({ field, fieldState }) => {
+          const errorId = `${id}-error`;
+          const invalidField = Boolean(fieldState.error);
+          const describedBy = invalidField ? errorId : undefined;
+          return (
+            <div className={`flex flex-col gap-2 ${span}`}>
+              <FormFieldLabel htmlFor={id} required={f.required}>{f.label}</FormFieldLabel>
+              {f.type === "textarea" ? (
+                <Textarea id={id} rows={3} className={`${inputCls} h-auto py-3 ${invalidField ? "border-rose-500 focus-visible:border-rose-500 focus-visible:ring-rose-500/20" : ""}`} value={String(field.value ?? "")} placeholder={f.placeholder} onChange={field.onChange} onBlur={field.onBlur} name={field.name} ref={field.ref} aria-invalid={invalidField} aria-describedby={describedBy} />
+              ) : f.type === "select" ? (
+                <Select value={String(field.value ?? "")} onValueChange={(value) => { if (value !== null) field.onChange(value); }}>
+                  <SelectTrigger id={id} className={`${inputCls} ${invalidField ? "border-rose-500 focus-visible:border-rose-500 focus-visible:ring-rose-500/20" : ""}`} aria-invalid={invalidField} aria-describedby={describedBy} onBlur={field.onBlur}>
+                    <SelectValue placeholder="Select" />
+                  </SelectTrigger>
+                  <SelectContent>{(f.options ?? []).map((option) => <SelectItem key={option} value={option}>{option}</SelectItem>)}</SelectContent>
+                </Select>
+              ) : (
+                <Input id={id} name={field.name} ref={field.ref} onBlur={field.onBlur} className={`${inputCls} ${invalidField ? "border-rose-500 focus-visible:border-rose-500 focus-visible:ring-rose-500/20" : ""}`} type={f.type ?? "text"} value={String(field.value ?? "")} placeholder={f.placeholder} onChange={field.onChange} aria-invalid={invalidField} aria-describedby={describedBy} />
+              )}
+              <FieldError id={errorId}>{fieldState.error?.message}</FieldError>
+            </div>
+          );
+        }}
+      />
+    );
+  };
+
   const toggleSort = (key: string) => {
     setSort((current) => ({
       key,
@@ -337,7 +397,7 @@ export function MasterPage({ cfg }: { cfg: MasterConfig }) {
     setPage(1);
   };
   const exportRows = sortedRows.map((row) =>
-    Object.fromEntries(cfg.columns.map(({ key, label }) => [key, String(row[key] ?? "")])),
+    Object.fromEntries(cfg.columns.map(({ key }) => [key, String(row[key] ?? "")])),
   );
 
   const cell = (c: Column, r: Row) => {
@@ -373,6 +433,21 @@ export function MasterPage({ cfg }: { cfg: MasterConfig }) {
     </Tabs>
   ) : (
     <div className="grid grid-cols-1 items-start gap-4 sm:grid-cols-2">{cfg.groups[0].fields.map(renderField)}</div>
+  );
+  const ValidatedForm = (
+    <FormProvider {...formMethods}>
+      <form id="master-validation-form" onSubmit={formMethods.handleSubmit((values) => save(values))} noValidate className="space-y-4">
+        <RequiredFieldLegend />
+        {cfg.groups.length > 1 ? (
+          <Tabs defaultValue={cfg.groups[0].label}>
+            <TabsList className={pillTabs} style={{ gridTemplateColumns: `repeat(${cfg.groups.length}, minmax(0, 1fr))` }}>
+              {cfg.groups.map((group) => <TabsTrigger key={group.label} value={group.label} className={pillTab}>{group.label}</TabsTrigger>)}
+            </TabsList>
+            {cfg.groups.map((group) => <TabsContent key={group.label} value={group.label} className="grid grid-cols-1 items-start gap-4 sm:grid-cols-2">{group.fields.map(renderValidatedField)}</TabsContent>)}
+          </Tabs>
+        ) : <div className="grid grid-cols-1 items-start gap-4 sm:grid-cols-2">{cfg.groups[0].fields.map(renderValidatedField)}</div>}
+      </form>
+    </FormProvider>
   );
 
   return (
@@ -477,13 +552,13 @@ export function MasterPage({ cfg }: { cfg: MasterConfig }) {
             <SheetDescription>{draft.id ? "Update the details, then save." : `Fill in the ${cfg.entity} details, then save.`}</SheetDescription>
           </SheetHeader>
           <div className="flex-1 overflow-y-auto px-4 py-6">
-            {detailBusy ? <Loader type="inline" text="Loading record from server..." /> : detailFailed ? <p role="alert" className="text-sm text-rose-600">{requestError}</p> : Form}
+            {detailBusy ? <Loader type="inline" text="Loading record from server..." /> : detailFailed ? <p role="alert" className="text-sm text-rose-600">{requestError}</p> : cfg.schema ? ValidatedForm : Form}
           </div>
           <SheetFooter className="flex-col gap-3 border-t border-slate-200 px-4 py-3 sm:flex-row sm:items-center sm:justify-end">
             {(invalid || requestError) && <span role={requestError ? "alert" : undefined} className={`text-sm sm:mr-auto ${requestError ? "text-rose-600" : "text-muted-foreground"}`}>{requestError || "Fill the required fields."}</span>}
             <div className="flex gap-3">
               <Button variant="outline" size="lg" className="h-10 flex-1 rounded-xl border-slate-200 px-4 sm:flex-none" onClick={closeForm}>Cancel</Button>
-              <Button size="lg" className={`${darkBtn} flex-1 sm:flex-none disabled:opacity-50`} disabled={invalid || saving || detailBusy || detailFailed} onClick={save}>{saving ? <Loader type="inline" size="sm" text={`Saving ${cfg.entity}...`} className="!text-white" /> : `Save ${cfg.entity}`}</Button>
+              <Button size="lg" className={`${darkBtn} flex-1 sm:flex-none disabled:opacity-50`} type={cfg.schema ? "submit" : "button"} form={cfg.schema ? "master-validation-form" : undefined} disabled={(!cfg.schema && invalid) || saving || detailBusy || detailFailed} onClick={cfg.schema ? undefined : () => void save()}>{saving ? <Loader type="inline" size="sm" text={`Saving ${cfg.entity}...`} className="!text-white" /> : `Save ${cfg.entity}`}</Button>
             </div>
           </SheetFooter>
         </SheetContent>

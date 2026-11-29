@@ -14,8 +14,14 @@ import api from "@/lib/api";
 import { getAllPages } from "@/lib/api-pagination";
 import TableSkeleton from "@/components/common/TableSkeleton";
 import DataPagination, { usePagination } from "@/components/common/data-pagination";
+import { useForm, type Resolver } from "react-hook-form";
+import { zodResolver } from "@hookform/resolvers/zod";
+import { inventoryMovementSchema, type InventoryMovementValues } from "@/lib/validation/inventory";
+import { FieldError, RequiredFieldLegend, RequiredIndicator } from "@/components/forms/form-field";
+import { handleApiFormError } from "@/lib/api-error";
 
-const TYPES = ["Received", "Issued", "Transfer", "Returned"];
+type MovementType = "Received" | "Issued" | "Transfer" | "Returned";
+const TYPES: MovementType[] = ["Received", "Issued", "Transfer", "Returned"];
 const STOCK_FILTERS = ["In stock", "Low stock", "Out of stock"];
 const typeTone: Record<string, Tone> = { Received: "green", Issued: "indigo", Transfer: "amber", Returned: "slate" };
 const stockTone: Record<string, Tone> = { "In stock": "green", "Low stock": "amber", "Out of stock": "red" };
@@ -26,8 +32,8 @@ type WarehouseOption = { id: string; name: string };
 type ProjectOption = { id: string; name: string };
 type Item = { id: string; name: string; sku: string; category: string; unit: string; min: number; qty: Record<string, number> };
 type Move = { id: string; date: string; type: string; item: string; qty: number; from: string; to: string; ref: string; by: string };
-type Draft = { type: string; item: string; qty: string; from: string; to: string; projectId: string | null; ref: string; date: string };
-const blank = (type = "Received", items: Item[] = [], warehouses: WarehouseOption[] = []): Draft => ({
+type Draft = { type: MovementType; item: string; qty: string; from: string; to: string; projectId: string | null; ref: string; date: string };
+const blank = (type: MovementType = "Received", items: Item[] = [], warehouses: WarehouseOption[] = []): Draft => ({
   type, item: items[0]?.id ?? "", qty: "", from: warehouses[0]?.id ?? "",
   to: warehouses.find((warehouse) => warehouse.name.toLowerCase().includes("site"))?.id ?? warehouses[0]?.id ?? "",
   projectId: "", ref: "", date: d(0),
@@ -48,6 +54,7 @@ export default function InventoryPage() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [requestError, setRequestError] = useState("");
+  const form = useForm<InventoryMovementValues>({ defaultValues: { ...blank(), projectId: "" }, resolver: zodResolver(inventoryMovementSchema) as unknown as Resolver<InventoryMovementValues>, mode: "onSubmit" });
 
   const load = async () => {
     const [stockItems, movementItems] = await Promise.all([
@@ -108,31 +115,30 @@ export default function InventoryPage() {
   const warehousePagination = usePagination(warehouseRows, { resetKey: `${q}|${filter}` });
   const movementPagination = usePagination(moveRows, { resetKey: `${q}|${filter}|${tab}` });
 
-  const set = (k: keyof Draft) => (v: string) => setDraft((s) => ({ ...s, [k]: v }));
+  const set = (k: keyof Draft) => (v: string) => {
+    setDraft((s) => ({ ...s, [k]: v }));
+    form.setValue(k as keyof InventoryMovementValues, v as never, { shouldDirty: true, shouldValidate: form.formState.isSubmitted });
+  };
   const item = items.find((i) => i.id === draft.item);
   const qty = Number(draft.qty);
   const avail = item && needFrom(draft.type) ? item.qty[draft.from] ?? 0 : null;
-  const error = !item ? "Select an item." : !(qty > 0) ? "Enter a quantity." : !draft.to ? "Select a destination warehouse." : avail !== null && qty > avail ? `Only ${avail} ${item.unit} available in ${warehouses.find((w) => w.id === draft.from)?.name}.`
-    : needFrom(draft.type) && draft.from === draft.to ? "From and to location must differ."
-    : (draft.type === "Issued" || draft.type === "Returned") && !draft.projectId ? "Select the related solar project." : "";
+  const stockError = item && avail !== null && qty > avail ? `Only ${avail} ${item.unit} available in ${warehouses.find((w) => w.id === draft.from)?.name}.` : "";
 
-  const save = async () => {
-    if (error || !item) return;
+  const save = form.handleSubmit(async (values) => {
+    const selectedItem = items.find((entry) => entry.id === values.item);
+    const available = selectedItem && needFrom(values.type) && values.from ? selectedItem.qty[values.from] ?? 0 : null;
+    if (!selectedItem || (available !== null && Number(values.qty) > available)) return;
     setSaving(true);
     setRequestError("");
     try {
-      await api.post("/inventory/movements", {
-        itemId: item.id, type: draft.type, quantity: qty,
-        fromWarehouseId: needFrom(draft.type) ? draft.from : null, toWarehouseId: draft.to,
-        projectId: draft.projectId || null, reference: draft.ref, movementDate: draft.date,
-      });
+      await api.post("/inventory/movements", { itemId: selectedItem.id, type: values.type, quantity: Number(values.qty), fromWarehouseId: needFrom(values.type) ? values.from || null : null, toWarehouseId: values.to, projectId: values.projectId || null, reference: values.ref, movementDate: values.date }, { suppressGlobalErrorToast: true });
       await load();
       setFormOpen(false);
     } catch (error) {
-      const err = error as { userMessage?: string; message?: string };
-      setRequestError(err.userMessage || err.message || "Could not record stock movement.");
+      const result = handleApiFormError<InventoryMovementValues>(error, { setError: form.setError, fallback: "Could not record stock movement." });
+      if (result.hasFieldErrors) setRequestError(result.message);
     } finally { setSaving(false); }
-  };
+  });
 
   const renderStockTable = (rows: Item[], emptyMessage: string) => (
     <Table>
@@ -192,7 +198,7 @@ export default function InventoryPage() {
   return (
     <div className="!space-y-2">
       <PageHeader title="Inventory & stock movements" subtitle="Live stock by location, with every receipt, issue, transfer and return on record.">
-        <Button size="lg" className={darkBtn} onClick={() => { setDraft(blank(movementType, items, warehouses)); setFormOpen(true); }}><Plus /> {tab === "stock-in" ? "Record stock in" : tab === "material-issue" ? "Issue material" : tab === "returns" ? "Record return" : "Record movement"}</Button>
+        <Button size="lg" className={darkBtn} onClick={() => { const initial = blank(movementType, items, warehouses); setDraft(initial); form.reset({ ...initial, projectId: "" }); setFormOpen(true); }}><Plus /> {tab === "stock-in" ? "Record stock in" : tab === "material-issue" ? "Issue material" : tab === "returns" ? "Record return" : "Record movement"}</Button>
       </PageHeader>
 
       {requestError && <p role="alert" className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{requestError}</p>}
@@ -290,19 +296,21 @@ export default function InventoryPage() {
         </Tabs>
       </Panel>
 
-      <SideSheet open={formOpen} onOpenChange={setFormOpen} title={draft.type === "Received" ? "Record stock receipt" : draft.type === "Issued" ? "Issue material" : draft.type === "Returned" ? "Record stock return" : "Record stock transfer"} description="Warehouse and site stock update automatically when you save." error={error} busy={saving} saveLabel={draft.type === "Received" ? "Save receipt" : draft.type === "Issued" ? "Issue material" : draft.type === "Returned" ? "Save return" : "Save transfer"} onSave={save}>
+      <SideSheet open={formOpen} onOpenChange={setFormOpen} title={draft.type === "Received" ? "Record stock receipt" : draft.type === "Issued" ? "Issue material" : draft.type === "Returned" ? "Record stock return" : "Record stock transfer"} description="Warehouse and site stock update automatically when you save." error={stockError} busy={saving} saveLabel={draft.type === "Received" ? "Save receipt" : draft.type === "Issued" ? "Issue material" : draft.type === "Returned" ? "Save return" : "Save transfer"} onSave={save}>
+        <RequiredFieldLegend />
         <div className="grid gap-4 sm:grid-cols-2">
-          <SelectField className="sm:col-span-2" label="Movement type" value={draft.type} onChange={set("type")} options={TYPES} />
-          <div className="grid gap-2 sm:col-span-2"><label className="text-sm font-semibold">Item</label><Select value={draft.item} onValueChange={(value) => set("item")(value ?? "")}><SelectTrigger className="h-12 rounded-xl"><SelectValue placeholder="Select item" /></SelectTrigger><SelectContent>{items.map((stockItem) => <SelectItem key={stockItem.id} value={stockItem.id}>{stockItem.name} · {stockItem.sku}</SelectItem>)}</SelectContent></Select></div>
-          {needFrom(draft.type) && <div className="grid gap-2"><label className="text-sm font-semibold">{draft.type === "Returned" ? "Return from" : "From location"}</label><Select value={draft.from} onValueChange={(value) => set("from")(value ?? "")}><SelectTrigger className="h-12 rounded-xl"><SelectValue placeholder="Select source" /></SelectTrigger><SelectContent>{warehouses.map((warehouse) => <SelectItem key={warehouse.id} value={warehouse.id}>{warehouse.name}</SelectItem>)}</SelectContent></Select></div>}
-          {needTo(draft.type) && <div className="grid gap-2"><label className="text-sm font-semibold">{draft.type === "Received" ? "Receive into" : draft.type === "Returned" ? "Return to warehouse" : draft.type === "Issued" ? "Issue to site" : "To location"}</label><Select value={draft.to} onValueChange={(value) => set("to")(value ?? "")}><SelectTrigger className="h-12 rounded-xl"><SelectValue placeholder="Select destination" /></SelectTrigger><SelectContent>{warehouses.map((warehouse) => <SelectItem key={warehouse.id} value={warehouse.id}>{warehouse.name}</SelectItem>)}</SelectContent></Select></div>}
+          <SelectField className="sm:col-span-2" label={<>Movement type<RequiredIndicator /></>} value={draft.type} onChange={set("type")} options={TYPES} />
+          <div className="grid gap-2 sm:col-span-2"><label className="text-sm font-semibold">Item<RequiredIndicator /></label><Select value={draft.item} onValueChange={(value) => set("item")(value ?? "")}><SelectTrigger aria-invalid={!!form.formState.errors.item} aria-describedby={form.formState.errors.item ? "movement-item-error" : undefined} className="h-12 rounded-xl"><SelectValue placeholder="Select item" /></SelectTrigger><SelectContent>{items.map((stockItem) => <SelectItem key={stockItem.id} value={stockItem.id}>{stockItem.name} · {stockItem.sku}</SelectItem>)}</SelectContent></Select><FieldError id="movement-item-error">{form.formState.errors.item?.message}</FieldError></div>
+          {needFrom(draft.type) && <div className="grid gap-2"><label className="text-sm font-semibold">{draft.type === "Returned" ? "Return from" : "From location"}<RequiredIndicator /></label><Select value={draft.from} onValueChange={(value) => set("from")(value ?? "")}><SelectTrigger aria-invalid={!!form.formState.errors.from} aria-describedby={form.formState.errors.from ? "movement-from-error" : undefined} className="h-12 rounded-xl"><SelectValue placeholder="Select source" /></SelectTrigger><SelectContent>{warehouses.map((warehouse) => <SelectItem key={warehouse.id} value={warehouse.id}>{warehouse.name}</SelectItem>)}</SelectContent></Select><FieldError id="movement-from-error">{form.formState.errors.from?.message}</FieldError></div>}
+          {needTo(draft.type) && <div className="grid gap-2"><label className="text-sm font-semibold">{draft.type === "Received" ? "Receive into" : draft.type === "Returned" ? "Return to warehouse" : draft.type === "Issued" ? "Issue to site" : "To location"}<RequiredIndicator /></label><Select value={draft.to} onValueChange={(value) => set("to")(value ?? "")}><SelectTrigger aria-invalid={!!form.formState.errors.to} aria-describedby={form.formState.errors.to ? "movement-to-error" : undefined} className="h-12 rounded-xl"><SelectValue placeholder="Select destination" /></SelectTrigger><SelectContent>{warehouses.map((warehouse) => <SelectItem key={warehouse.id} value={warehouse.id}>{warehouse.name}</SelectItem>)}</SelectContent></Select><FieldError id="movement-to-error">{form.formState.errors.to?.message}</FieldError></div>}
           <div className="sm:col-span-2">
-            <TextField label={`Quantity${item ? ` (${item.unit})` : ""}`} type="number" min={0} value={draft.qty} onChange={set("qty")} />
+            <TextField id="movement-quantity" aria-invalid={!!form.formState.errors.qty} aria-describedby={form.formState.errors.qty ? "movement-qty-error" : undefined} label={<>Quantity{item ? ` (${item.unit})` : ""}<RequiredIndicator /></>} type="number" min={0} value={draft.qty} onChange={set("qty")} />
+            <FieldError id="movement-qty-error">{form.formState.errors.qty?.message}</FieldError>
             {avail !== null && item && <p className="mt-1.5 text-sm text-muted-foreground">Available in {draft.from}: {avail} {item.unit}</p>}
           </div>
           {(draft.type === "Received" || draft.type === "Transfer") && <TextField className="sm:col-span-2" label={draft.type === "Received" ? "PO / supplier reference" : "Reference"} value={draft.ref} onChange={set("ref")} placeholder={draft.type === "Received" ? "PO-2026-031 · Sunrise Solar" : "Transfer note"} />}
-          {(draft.type === "Issued" || draft.type === "Returned") && <div className="grid gap-2 sm:col-span-2"><label className="text-sm font-semibold">Solar project</label><Select value={draft.projectId || null} onValueChange={(projectId) => { const project = projects.find((entry) => entry.id === projectId); setDraft((current) => ({ ...current, projectId: projectId ?? "", ref: project?.name ?? current.ref })); }}><SelectTrigger className="h-12 rounded-xl"><SelectValue placeholder="Select project" /></SelectTrigger><SelectContent>{projects.map((project) => <SelectItem key={project.id} value={project.id}>{project.name}</SelectItem>)}</SelectContent></Select></div>}
-          <TextField label="Date" type="date" value={draft.date} onChange={set("date")} />
+          {(draft.type === "Issued" || draft.type === "Returned") && <div className="grid gap-2 sm:col-span-2"><label className="text-sm font-semibold">Solar project<RequiredIndicator /></label><Select value={draft.projectId || null} onValueChange={(projectId) => { const project = projects.find((entry) => entry.id === projectId); const value = projectId ?? ""; setDraft((current) => ({ ...current, projectId: value, ref: project?.name ?? current.ref })); form.setValue("projectId", value, { shouldValidate: form.formState.isSubmitted }); }}><SelectTrigger aria-invalid={!!form.formState.errors.projectId} aria-describedby={form.formState.errors.projectId ? "movement-project-error" : undefined} className="h-12 rounded-xl"><SelectValue placeholder="Select project" /></SelectTrigger><SelectContent>{projects.map((project) => <SelectItem key={project.id} value={project.id}>{project.name}</SelectItem>)}</SelectContent></Select><FieldError id="movement-project-error">{form.formState.errors.projectId?.message}</FieldError></div>}
+          <div><TextField id="movement-date" aria-invalid={!!form.formState.errors.date} aria-describedby={form.formState.errors.date ? "movement-date-error" : undefined} label={<>Date<RequiredIndicator /></>} type="date" value={draft.date} onChange={set("date")} /><FieldError id="movement-date-error">{form.formState.errors.date?.message}</FieldError></div>
           <p className="text-sm text-muted-foreground sm:col-span-2">Movement is recorded under your signed-in account.</p>
         </div>
       </SideSheet>

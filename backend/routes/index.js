@@ -19,11 +19,13 @@ import serviceTicketRoutes from "./serviceTicket.routes.js";
 import amcRoutes from "./amc.routes.js";
 import warrantyRoutes from "./warranty.routes.js";
 import employeeRoutes from "./employee.routes.js";
+import roleRoutes from "./role.routes.js";
 
 const routes = express.Router();
 
 routes.use("/users", userRoutes);
 routes.use("/employees", employeeRoutes);
+routes.use("/roles", roleRoutes);
 routes.use("/upload", uploadRoutes);
 routes.use("/masters", masterRoutes);
 routes.use("/leads", leadRoutes);

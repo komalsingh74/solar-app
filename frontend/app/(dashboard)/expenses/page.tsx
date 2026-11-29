@@ -21,6 +21,11 @@ import { PageHeader, Panel, StatCard } from "@/components/ui/page-layout";
 import TableSkeleton from "@/components/common/TableSkeleton";
 import Loader from "@/components/common/Loader";
 import DataPagination, { usePagination } from "@/components/common/data-pagination";
+import { useForm, type Resolver } from "react-hook-form";
+import { zodResolver } from "@hookform/resolvers/zod";
+import { expenseSchema } from "@/lib/validation/finance";
+import { FieldError, RequiredIndicator } from "@/components/forms/form-field";
+import { handleApiFormError } from "@/lib/api-error";
 
 /* ---------- Types ---------- */
 
@@ -95,7 +100,7 @@ const statusLabel: Record<Status, string> = {
 const inputCls =
   "w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 transition focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20";
 
-function Field({ label, children }: { label: string; children: React.ReactNode }) {
+function Field({ label, children }: { label: React.ReactNode; children: React.ReactNode }) {
   return (
     <label className="block">
       <span className="mb-1.5 block text-sm font-medium text-slate-700">{label}</span>
@@ -418,7 +423,7 @@ export default function ExpensesPage() {
           categories={categoryOptions}
           projects={projectOptions}
           onSave={async (payload) => {
-            const response = await api.post("/expenses", payload);
+            const response = await api.post("/expenses", payload, { suppressGlobalErrorToast: true });
             setExpenses((list) => [fromApi(response.data?.data?.item), ...list]);
             setOpen(false);
           }}
@@ -453,14 +458,14 @@ function AddExpenseDialog({
   const [receipt, setReceipt] = useState<File | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const validation = useForm<typeof form>({ defaultValues: form, resolver: zodResolver(expenseSchema) as unknown as Resolver<typeof form>, mode: "onSubmit" });
 
-  const set = (k: keyof typeof form, v: string) => setForm((f) => ({ ...f, [k]: v }));
+  const set = (k: keyof typeof form, v: string) => { setForm((f) => ({ ...f, [k]: v })); validation.setValue(k, v, { shouldValidate: validation.formState.isSubmitted }); };
   const selectedCategory = form.category || categories[0]?.id || "";
-  const valid = form.title.trim() && Number(form.amount) > 0 && Boolean(selectedCategory);
+  const valid = form.title.trim() && Number(form.amount) > 0 && Boolean(selectedCategory) && Number.isFinite(Number(form.amount));
 
-  const submit = async (ev: React.FormEvent) => {
-    ev.preventDefault();
-    if (!valid || saving) return;
+  const submit = validation.handleSubmit(async (values) => {
+    if (saving) return;
     setSaving(true);
     setError("");
     try {
@@ -468,21 +473,21 @@ function AddExpenseDialog({
       if (receipt) {
         const formData = new FormData();
         formData.append("receipt", receipt);
-        const response = await api.post("/expenses/receipts", formData);
+        const response = await api.post("/expenses/receipts", formData, { suppressGlobalErrorToast: true });
         uploadedReceipt = response.data?.data;
       }
       await onSave({
-        title: form.title.trim(), amount: Number(form.amount), expenseDate: form.date,
-        categoryId: selectedCategory, paidTo: form.paidTo.trim(), paymentMode: form.mode,
-        projectId: form.project || null, receipt: uploadedReceipt,
+        title: values.title.trim(), amount: Number(values.amount), expenseDate: values.date,
+        categoryId: values.category || selectedCategory, paidTo: values.paidTo.trim(), paymentMode: values.mode,
+        projectId: values.project || null, receipt: uploadedReceipt,
       });
     } catch (reason) {
-      const err = reason as { userMessage?: string; message?: string };
-      setError(err.userMessage || err.message || "Could not save expense.");
+      const result = handleApiFormError(reason, { setError: validation.setError, fallback: "Could not save expense." });
+      setError(result.hasFieldErrors ? "Correct the highlighted fields and try again." : result.message);
     } finally {
       setSaving(false);
     }
-  };
+  });
 
   return (
     <div className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/40 p-0 sm:items-center sm:p-4" role="dialog" aria-modal="true" aria-label="Add expense">
@@ -508,21 +513,25 @@ function AddExpenseDialog({
         <div className="grid gap-4 overflow-y-auto px-5 py-5 sm:grid-cols-2 sm:px-6">
           {error && <p role="alert" className="sm:col-span-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">{error}</p>}
           <div className="sm:col-span-2">
-            <Field label="What was it for?">
-              <input value={form.title} onChange={(e) => set("title", e.target.value)} placeholder="e.g. Inverter 10 kW" className={inputCls} autoFocus />
+          <Field label={<>What was it for?<RequiredIndicator /></>}>
+              <input value={form.title} aria-invalid={!!validation.formState.errors.title} onChange={(e) => set("title", e.target.value)} placeholder="e.g. Inverter 10 kW" className={inputCls} autoFocus />
             </Field>
+            <FieldError id="expense-title-error">{validation.formState.errors.title?.message}</FieldError>
           </div>
-          <Field label="Amount (₹)">
-            <input type="number" min="0" inputMode="numeric" value={form.amount} onChange={(e) => set("amount", e.target.value)} placeholder="0" className={inputCls} />
+          <Field label={<>Amount (₹)<RequiredIndicator /></>}>
+            <input type="number" min="0" inputMode="numeric" value={form.amount} aria-invalid={!!validation.formState.errors.amount} onChange={(e) => set("amount", e.target.value)} placeholder="0" className={inputCls} />
           </Field>
-          <Field label="Date">
-            <input type="date" value={form.date} onChange={(e) => set("date", e.target.value)} className={inputCls} />
+          <FieldError id="expense-amount-error">{validation.formState.errors.amount?.message}</FieldError>
+          <Field label={<>Date<RequiredIndicator /></>}>
+            <input type="date" value={form.date} aria-invalid={!!validation.formState.errors.date} onChange={(e) => set("date", e.target.value)} className={inputCls} />
           </Field>
-          <Field label="Category">
-            <select value={selectedCategory} onChange={(e) => set("category", e.target.value)} className={inputCls}>
+          <FieldError id="expense-date-error">{validation.formState.errors.date?.message}</FieldError>
+          <Field label={<>Category<RequiredIndicator /></>}>
+            <select value={selectedCategory} aria-invalid={!!validation.formState.errors.category} onChange={(e) => set("category", e.target.value)} className={inputCls}>
               {categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
             </select>
           </Field>
+          <FieldError id="expense-category-error">{validation.formState.errors.category?.message}</FieldError>
           <Field label="Paid to">
             <input value={form.paidTo} onChange={(e) => set("paidTo", e.target.value)} placeholder="Vendor or employee" className={inputCls} />
           </Field>

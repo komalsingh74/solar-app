@@ -17,6 +17,11 @@ import { useCustomers } from "@/components/crm/customer-store";
 import TableSkeleton from "@/components/common/TableSkeleton";
 import Loader from "@/components/common/Loader";
 import DataPagination, { usePagination } from "@/components/common/data-pagination";
+import { useForm, type Resolver } from "react-hook-form";
+import { zodResolver } from "@hookform/resolvers/zod";
+import { quotationSchema } from "@/lib/validation/quotation";
+import { FieldError, RequiredFieldLegend, RequiredIndicator } from "@/components/forms/form-field";
+import { handleApiFormError } from "@/lib/api-error";
 
 type Item = { id: string; name: string; qty: number; rate: number };
 type Quote = { id: string; no: string; customerId: string; customer: string; kw: number; phase: string; items: Item[]; discount: number; gst: number; validDays: number; status: string; date: string; notes: string };
@@ -100,6 +105,7 @@ export default function QuotationsPage() {
   const [q, setQ] = useState("");
   const [status, setStatus] = useState("all");
   const [draft, setDraft] = useState<Quote>(blank());
+  const form = useForm<Quote>({ defaultValues: blank(), resolver: zodResolver(quotationSchema) as unknown as Resolver<Quote>, mode: "onSubmit" });
   const [formOpen, setFormOpen] = useState(false);
   const [view, setView] = useState<Quote>(blank());
   const [viewOpen, setViewOpen] = useState(false);
@@ -159,56 +165,60 @@ export default function QuotationsPage() {
   const t = calc(draft);
   const vt = calc(view);
 
-  const openForm = (x: Quote) => { setDraft(structuredClone(x)); setFormOpen(true); };
-  const set = <K extends keyof Quote>(k: K, v: Quote[K]) => setDraft((s) => ({ ...s, [k]: v }));
-  const setItem = (i: number, k: keyof Item, v: string | number) => setDraft((s) => ({ ...s, items: s.items.map((it, j) => (j === i ? { ...it, [k]: v } : it)) }));
+  const openForm = (x: Quote) => { const next = structuredClone(x); setDraft(next); form.reset(next); setFormOpen(true); };
+  const set = <K extends keyof Quote>(k: K, v: Quote[K]) => { setDraft((s) => ({ ...s, [k]: v })); form.setValue(k, v as never, { shouldDirty: true, shouldValidate: true }); };
+  const setItem = (i: number, k: keyof Item, v: string | number) => {
+    const items = draft.items.map((it, j) => (j === i ? { ...it, [k]: v } : it));
+    setDraft((s) => ({ ...s, items }));
+    form.setValue("items", items, { shouldDirty: true, shouldValidate: true });
+  };
   const setCustomer = (customerId: string) => {
     const customer = customerStore.customers.find((item) => item.apiId === customerId);
     setDraft((current) => ({ ...current, customerId, customer: customer?.name ?? "" }));
+    form.setValue("customerId", customerId, { shouldDirty: true, shouldValidate: true });
   };
   const setProduct = (index: number, productId: string) => {
     const product = products.find((item) => item.id === productId);
     if (!product) return;
-    setDraft((current) => ({
-      ...current,
-      items: current.items.map((item, row) => row === index ? { ...item, id: product.id, name: product.name, rate: product.price } : item),
-      gst: product.gst || current.gst,
-    }));
+    const items = draft.items.map((item, row) => row === index ? { ...item, id: product.id, name: product.name, rate: product.price } : item);
+    const gst = product.gst || draft.gst;
+    setDraft((current) => ({ ...current, items, gst }));
+    form.setValue("items", items, { shouldDirty: true, shouldValidate: true });
+    form.setValue("gst", gst, { shouldDirty: true, shouldValidate: true });
   };
-  const save = async () => {
-    if (!draft.customerId || !draft.items.length || draft.items.some((item) => !item.id || item.qty <= 0)) return;
+  const save = () => form.handleSubmit(async (values) => {
     setSaving(true);
     setRequestError("");
     try {
       const payload = {
-        customerId: draft.customerId,
-        solarCapacityKw: draft.kw,
-        phase: draft.phase,
-        validForDays: draft.validDays,
-        items: draft.items.map((item) => ({ itemId: item.id, quantity: item.qty, rate: item.rate })),
+        customerId: values.customerId,
+        solarCapacityKw: values.kw,
+        phase: values.phase,
+        validForDays: values.validDays,
+        items: values.items.map((item) => ({ itemId: item.id, quantity: item.qty, rate: item.rate })),
         discountType: "Percentage",
-        discountValue: draft.discount,
-        gstPercent: draft.gst,
-        status: draft.status,
-        notes: draft.notes,
-        termsAndConditions: draft.notes,
-        issueDate: draft.date,
+        discountValue: values.discount,
+        gstPercent: values.gst,
+        status: values.status,
+        notes: values.notes,
+        termsAndConditions: values.notes,
+        issueDate: values.date,
       };
       const response = draft.id
-        ? await api.patch(`/quotations/${draft.id}`, payload)
-        : await api.post("/quotations", payload);
+        ? await api.patch(`/quotations/${draft.id}`, payload, { suppressGlobalErrorToast: true })
+        : await api.post("/quotations", payload, { suppressGlobalErrorToast: true });
       const saved = apiToQuote(response.data?.data?.item);
       setList((current) => draft.id
         ? current.map((item) => item.id === saved.id ? saved : item)
         : [saved, ...current]);
       setFormOpen(false);
     } catch (error) {
-      const err = error as { userMessage?: string; message?: string };
-      setRequestError(err.userMessage || err.message || "Could not save quotation.");
+      const result = handleApiFormError<Quote>(error, { setError: form.setError, fallback: "Could not save quotation." });
+      setRequestError(result.hasFieldErrors ? "Correct the highlighted fields and try again." : "");
     } finally {
       setSaving(false);
     }
-  };
+  })();
   const remove = async (quote: Quote) => {
     if (!window.confirm(`Delete quotation ${quote.no}?`)) return;
     setDeleting(quote.id);
@@ -284,6 +294,7 @@ export default function QuotationsPage() {
             <SheetDescription>Set the customer, items and pricing, then save.</SheetDescription>
           </SheetHeader>
           <div className="flex-1 overflow-y-auto px-4 py-6">
+        <RequiredFieldLegend />
         <Tabs defaultValue="customer">
           <TabsList className={tabsListCls}>
             <TabsTrigger value="customer" className={tabCls}>Customer</TabsTrigger>
@@ -292,14 +303,15 @@ export default function QuotationsPage() {
           </TabsList>
 
           <TabsContent value="customer" className="grid gap-4 sm:grid-cols-2">
-            <label className="flex flex-col gap-2 text-sm font-semibold text-slate-800 sm:col-span-2">Customer
+            <label className="flex flex-col gap-2 text-sm font-semibold text-slate-800 sm:col-span-2">Customer<RequiredIndicator />
               <select value={draft.customerId} onChange={(event) => setCustomer(event.target.value)} className="h-11 rounded-xl border border-slate-200 bg-white px-4 text-sm font-normal">
                 <option value="">Select a customer</option>{customerStore.customers.filter((customer) => customer.status === "Active").map((customer) => <option key={customer.apiId} value={customer.apiId}>{customer.name} · {customer.phone}</option>)}
               </select>
+              <FieldError id="quotation-customer-error">{form.formState.errors.customerId?.message}</FieldError>
             </label>
-            <SelectField label="Solar capacity (kW)" value={String(draft.kw)} options={CAPACITIES} onChange={(v) => set("kw", Number(v))} />
-            <SelectField label="Phase" value={draft.phase} onChange={(v) => set("phase", v)} options={["Single phase", "Three phase"]} />
-            <TextField label="Valid for (days)" type="number" min={1} value={draft.validDays} onChange={(v) => set("validDays", Number(v))} />
+            <div><SelectField label={<>Solar capacity (kW)<RequiredIndicator /></>} value={String(draft.kw)} options={CAPACITIES} onChange={(v) => set("kw", Number(v))} /><FieldError id="quotation-capacity-error">{form.formState.errors.kw?.message}</FieldError></div>
+            <div><SelectField label="Phase" value={draft.phase} onChange={(v) => set("phase", v)} options={["Single phase", "Three phase"]} /><FieldError id="quotation-phase-error">{form.formState.errors.phase?.message}</FieldError></div>
+            <div><TextField label="Valid for (days)" type="number" min={1} value={draft.validDays} onChange={(v) => set("validDays", Number(v))} /><FieldError id="quotation-validity-error">{form.formState.errors.validDays?.message}</FieldError></div>
             <SelectField label="Status" value={draft.status} onChange={(v) => set("status", v)} options={STATUSES} />
             <p className="text-sm text-muted-foreground sm:col-span-2">Select panel and inverter items for this capacity in the Items tab.</p>
           </TabsContent>
@@ -308,23 +320,25 @@ export default function QuotationsPage() {
             <div className="space-y-3">
               {draft.items.map((it, i) => (
                 <div key={i} className="grid grid-cols-[1fr_72px_110px_40px] items-end gap-2">
-                  <label className="flex flex-col gap-2 text-sm font-semibold text-slate-800">{i === 0 ? "Item" : " "}
+                  <label className="flex flex-col gap-2 text-sm font-semibold text-slate-800">{i === 0 ? <>Item<RequiredIndicator /></> : " "}
                     <select aria-label="Item name" value={it.id} onChange={(event) => setProduct(i, event.target.value)} className="h-11 min-w-0 rounded-xl border border-slate-200 bg-white px-3 text-sm font-normal">
                       <option value="">Select item</option>{products.map((product) => <option key={product.id} value={product.id}>{product.name}</option>)}
                     </select>
+                    <FieldError id={`quotation-item-${i}-error`}>{form.formState.errors.items?.[i]?.id?.message}</FieldError>
                   </label>
-                  <TextField label={i === 0 ? "Qty" : ""} aria-label="Quantity" type="number" min={0} value={it.qty} onChange={(v) => setItem(i, "qty", Number(v))} />
-                  <TextField label={i === 0 ? "Rate (₹)" : ""} aria-label="Rate" type="number" min={0} value={it.rate} onChange={(v) => setItem(i, "rate", Number(v))} />
-                  <Button variant="ghost" size="icon" className="h-10 w-10" aria-label="Remove item" onClick={() => set("items", draft.items.filter((_, j) => j !== i))}><Trash2 /></Button>
+                  <div><TextField label={i === 0 ? <>Qty<RequiredIndicator /></> : ""} aria-label="Quantity" type="number" min={0} value={it.qty} onChange={(v) => setItem(i, "qty", Number(v))} /><FieldError id={`quotation-qty-${i}-error`}>{form.formState.errors.items?.[i]?.qty?.message}</FieldError></div>
+                  <div><TextField label={i === 0 ? <>Rate (₹)<RequiredIndicator /></> : ""} aria-label="Rate" type="number" min={0} value={it.rate} onChange={(v) => setItem(i, "rate", Number(v))} /><FieldError id={`quotation-rate-${i}-error`}>{form.formState.errors.items?.[i]?.rate?.message}</FieldError></div>
+                  <Button variant="ghost" size="icon" className="h-10 w-10" aria-label="Remove item" onClick={() => { const items = draft.items.filter((_, j) => j !== i); set("items", items); }}><Trash2 /></Button>
                 </div>
               ))}
             </div>
+            <FieldError id="quotation-items-error">{form.formState.errors.items?.message}</FieldError>
             <Button variant="outline" size="lg" className="mt-4 rounded-xl" onClick={() => set("items", [...draft.items, { id: "", name: "", qty: 1, rate: 0 }])}><Plus /> Add item</Button>
           </TabsContent>
 
           <TabsContent value="pricing" className="grid gap-4 sm:grid-cols-2">
-            <TextField label="Discount (%)" type="number" min={0} value={draft.discount} onChange={(v) => set("discount", Number(v))} />
-            <TextField label="GST (%)" type="number" min={0} step="0.1" value={draft.gst} onChange={(v) => set("gst", Number(v))} />
+            <div><TextField label="Discount (%)" type="number" min={0} value={draft.discount} onChange={(v) => set("discount", Number(v))} /><FieldError id="quotation-discount-error">{form.formState.errors.discount?.message}</FieldError></div>
+            <div><TextField label="GST (%)" type="number" min={0} step="0.1" value={draft.gst} onChange={(v) => set("gst", Number(v))} /><FieldError id="quotation-gst-error">{form.formState.errors.gst?.message}</FieldError></div>
             <AreaField className="sm:col-span-2" label="Terms & notes" rows={4} value={draft.notes} onChange={(v) => set("notes", v)} placeholder="Payment terms, subsidy note, warranty…" />
             <div className="space-y-2 rounded-xl bg-muted/60 p-4 text-sm sm:col-span-2">
               <div className="flex justify-between"><span className="text-muted-foreground">Subtotal</span><span className="font-medium">{inr(t.sub)}</span></div>
@@ -339,7 +353,7 @@ export default function QuotationsPage() {
             <span className="text-sm font-bold sm:mr-auto">{draft.customer.trim() ? `Total ${inr(t.total)}` : <span className="font-normal text-muted-foreground">Customer name is required.</span>}</span>
             <div className="flex gap-3">
               <Button variant="outline" size="lg" className="h-10 flex-1 rounded-xl border-slate-200 px-4 sm:flex-none" disabled={saving} onClick={() => setFormOpen(false)}>Cancel</Button>
-              <Button size="lg" className="h-10 flex-1 rounded-xl bg-slate-950 px-4 text-white shadow-sm hover:bg-slate-800 sm:flex-none" disabled={!draft.customerId || !draft.items.length || draft.items.some((item) => !item.id || item.qty <= 0) || saving} onClick={() => void save()}>{saving ? <Loader type="inline" size="sm" text="Saving quotation..." className="!text-white" /> : "Save quotation"}</Button>
+              <Button size="lg" className="h-10 flex-1 rounded-xl bg-slate-950 px-4 text-white shadow-sm hover:bg-slate-800 sm:flex-none" disabled={saving} onClick={() => void save()}>{saving ? <Loader type="inline" size="sm" text="Saving quotation..." className="!text-white" /> : "Save quotation"}</Button>
             </div>
           </SheetFooter>
         </SheetContent>

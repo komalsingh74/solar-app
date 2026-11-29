@@ -25,6 +25,10 @@ import api from "@/lib/api";
 import { getAllPages } from "@/lib/api-pagination";
 import TableSkeleton from "@/components/common/TableSkeleton";
 import DataPagination, { usePagination } from "@/components/common/data-pagination";
+import { useForm, useWatch, type Resolver } from "react-hook-form";
+import { zodResolver } from "@hookform/resolvers/zod";
+import { purchaseOrderSchema, type PurchaseOrderValues } from "@/lib/validation/purchase-order";
+import { FieldError, FormFieldLabel, RequiredFieldLegend } from "@/components/forms/form-field";
 
 // Purchase flow: PO → Goods received (GRN) → Vendor bill → Paid
 const stages = ["Draft", "Ordered", "Received", "Billed", "Paid"];
@@ -307,65 +311,67 @@ function NewOrder({
   onClose: () => void;
   onSave: (payload: { supplierId: string; warehouseId: string; expectedAt: string; items: POLine[] }) => void;
 }) {
-  const [f, setF] = useState({
+  const [initialValues] = useState({
     supplier: order?.supplierId ?? suppliers[0]?.id ?? "",
     warehouse: order?.warehouseId ?? warehouses[0]?.id ?? "",
     expected: order?.expected ?? new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10),
   });
-  const [lines, setLines] = useState<POLine[]>(order?.lines.length
+  const [initialLines] = useState<POLine[]>(order?.lines.length
     ? order.lines.map((line) => ({ ...line }))
     : [{ itemId: initialItem, quantity: 1, rate: items.find((item) => item.id === initialItem)?.price ?? 0 }]);
-  const set = (k: keyof typeof f, v: string) => setF((p) => ({ ...p, [k]: v }));
+  const form = useForm<PurchaseOrderValues>({ defaultValues: { ...initialValues, lines: initialLines }, resolver: zodResolver(purchaseOrderSchema) as unknown as Resolver<PurchaseOrderValues>, mode: "onSubmit" });
+  const f = useWatch({ control: form.control });
+  const lines = f.lines as POLine[];
+  const set = (k: "supplier" | "warehouse" | "expected", v: string) => form.setValue(k, v, { shouldDirty: true, shouldValidate: form.formState.isSubmitted });
   const amount = lines.reduce((total, line) => total + line.quantity * line.rate, 0);
-  const validLines = lines.length > 0 && lines.every((line) => line.itemId && line.quantity > 0 && line.rate >= 0);
-  const updateLine = (index: number, patch: Partial<POLine>) => setLines((current) => current.map((line, lineIndex) => lineIndex === index ? { ...line, ...patch } : line));
+  const updateLine = (index: number, patch: Partial<POLine>) => form.setValue("lines", lines.map((line, lineIndex) => lineIndex === index ? { ...line, ...patch } : line), { shouldDirty: true, shouldValidate: form.formState.isSubmitted });
+  const submit = form.handleSubmit((values) => onSave({ supplierId: values.supplier, warehouseId: values.warehouse, expectedAt: values.expected, items: values.lines as POLine[] }));
 
   return (
     <Modal
       title={order ? `Edit ${order.number}` : "New purchase order"}
       desc={order ? "Update this draft order before sending it." : "The server assigns the order number. The order stays a draft until sent."}
       submitLabel={order ? "Update order" : "Save order"}
-      disabled={!f.supplier || !f.warehouse || !validLines || amount < 0 || !f.expected}
+      disabled={false}
       onClose={onClose}
-      onSubmit={() => onSave({
-        supplierId: f.supplier,
-        warehouseId: f.warehouse,
-        expectedAt: f.expected,
-        items: lines,
-      })}
+      onSubmit={() => void submit()}
     >
-      <Field label="Supplier" wide>
-        <select className={inputCls} value={f.supplier} onChange={(e) => set("supplier", e.target.value)}>
+      <RequiredFieldLegend />
+      <Field label={<FormFieldLabel htmlFor="po-supplier" required>Supplier</FormFieldLabel>} wide>
+        <select id="po-supplier" aria-invalid={!!form.formState.errors.supplier} className={inputCls} value={f.supplier} onChange={(e) => set("supplier", e.target.value)}>
           <option value="">Select supplier</option>
           {suppliers.map((supplier) => <option key={supplier.id} value={supplier.id}>{supplier.name}</option>)}
         </select>
+        <FieldError id="po-supplier-error">{form.formState.errors.supplier?.message}</FieldError>
       </Field>
-      <Field label="Receive into" wide>
-        <select className={inputCls} value={f.warehouse} onChange={(e) => set("warehouse", e.target.value)}>
+      <Field label={<FormFieldLabel htmlFor="po-warehouse" required>Receive into</FormFieldLabel>} wide>
+        <select id="po-warehouse" aria-invalid={!!form.formState.errors.warehouse} className={inputCls} value={f.warehouse} onChange={(e) => set("warehouse", e.target.value)}>
           <option value="">Select warehouse</option>
           {warehouses.map((warehouse) => <option key={warehouse.id} value={warehouse.id}>{warehouse.name}</option>)}
         </select>
+        <FieldError id="po-warehouse-error">{form.formState.errors.warehouse?.message}</FieldError>
       </Field>
       {lines.map((line, index) => (
         <div key={index} className="grid gap-3 rounded-xl border border-slate-200 p-3 sm:col-span-2 sm:grid-cols-2">
-          <Field label={`Item ${index + 1}`} wide>
-            <select className={inputCls} value={line.itemId} onChange={(e) => updateLine(index, { itemId: e.target.value, rate: items.find((item) => item.id === e.target.value)?.price ?? 0 })}>
+          <Field label={<FormFieldLabel htmlFor={`po-item-${index}`} required>Item {index + 1}</FormFieldLabel>} wide>
+            <select id={`po-item-${index}`} aria-invalid={!!form.formState.errors.lines?.[index]?.itemId} className={inputCls} value={line.itemId} onChange={(e) => updateLine(index, { itemId: e.target.value, rate: items.find((item) => item.id === e.target.value)?.price ?? 0 })}>
               <option value="">Select item</option>
               {items.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
             </select>
+            <FieldError id={`po-item-${index}-error`}>{form.formState.errors.lines?.[index]?.itemId?.message}</FieldError>
           </Field>
           <Field label="Quantity">
-            <input type="number" min="0.001" step="any" className={inputCls} value={line.quantity} onChange={(e) => updateLine(index, { quantity: Number(e.target.value) })} />
+          <input type="number" min="0.001" step="any" aria-invalid={!!form.formState.errors.lines?.[index]?.quantity} className={inputCls} value={line.quantity} onChange={(e) => updateLine(index, { quantity: e.target.value === "" ? 0 : Number(e.target.value) })} /><FieldError id={`po-quantity-${index}-error`}>{form.formState.errors.lines?.[index]?.quantity?.message}</FieldError>
           </Field>
           <Field label="Rate per unit (₹)">
-            <input type="number" min="0" step="any" className={inputCls} value={line.rate} onChange={(e) => updateLine(index, { rate: Number(e.target.value) })} />
+          <input type="number" min="0" step="any" aria-invalid={!!form.formState.errors.lines?.[index]?.rate} className={inputCls} value={line.rate} onChange={(e) => updateLine(index, { rate: e.target.value === "" ? 0 : Number(e.target.value) })} /><FieldError id={`po-rate-${index}-error`}>{form.formState.errors.lines?.[index]?.rate?.message}</FieldError>
           </Field>
-          {lines.length > 1 && <button type="button" className="justify-self-start text-sm text-red-600" onClick={() => setLines((current) => current.filter((_, lineIndex) => lineIndex !== index))}>Remove item</button>}
+          {lines.length > 1 && <button type="button" className="justify-self-start text-sm text-red-600" onClick={() => form.setValue("lines", lines.filter((_, lineIndex) => lineIndex !== index), { shouldValidate: form.formState.isSubmitted })}>Remove item</button>}
         </div>
       ))}
-      <button type="button" className="text-sm font-semibold text-indigo-600 sm:col-span-2" onClick={() => setLines((current) => [...current, { itemId: "", quantity: 1, rate: 0 }])}>+ Add item</button>
-      <Field label="Expected delivery" wide>
-        <input type="date" className={inputCls} value={f.expected} onChange={(e) => set("expected", e.target.value)} />
+      <button type="button" disabled={lines.length >= 100} className="text-sm font-semibold text-indigo-600 sm:col-span-2 disabled:opacity-50" onClick={() => form.setValue("lines", [...lines, { itemId: "", quantity: 1, rate: 1 }], { shouldValidate: form.formState.isSubmitted })}>+ Add item</button>
+      <Field label={<FormFieldLabel htmlFor="po-expected" required>Expected delivery</FormFieldLabel>} wide>
+        <input id="po-expected" type="date" aria-invalid={!!form.formState.errors.expected} className={inputCls} value={f.expected} onChange={(e) => set("expected", e.target.value)} /><FieldError id="po-expected-error">{form.formState.errors.expected?.message}</FieldError>
       </Field>
       <div className="flex justify-between rounded-xl bg-slate-50 p-4 text-sm font-semibold text-slate-900 sm:col-span-2">
         <span>Order total</span>

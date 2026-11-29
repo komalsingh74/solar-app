@@ -41,7 +41,14 @@ app.use(
 );
 
 // Site survey photos are compressed in the browser and persisted with the survey.
-app.use(express.json({ limit: "12mb" }));
+app.use(express.json({
+  limit: "12mb",
+  verify(req, _res, buffer) {
+    if (req.path === "/api/webhooks/telephony/events") {
+      req.rawBody = Buffer.from(buffer);
+    }
+  },
+}));
 app.use(express.urlencoded({ extended: true, limit: "1mb" }));
 
 app.get("/", (req, res) => {

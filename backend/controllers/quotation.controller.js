@@ -6,6 +6,7 @@ import Quotation from "../models/quotation.js";
 import AppError from "../utils/AppError.js";
 import asyncHandler from "../utils/asyncHandler.js";
 import nextSequence from "../services/nextSequence.js";
+import { assertPermission } from "../middleware/requirePermission.js";
 
 const statuses = ["Draft", "Sent", "Accepted", "Rejected", "Expired", "Cancelled"];
 const validId = (value) => mongoose.isValidObjectId(value);
@@ -152,7 +153,11 @@ export const listQuotations = asyncHandler(async (req, res) => {
 });
 
 export const createQuotation = asyncHandler(async (req, res) => {
-  const item = await Quotation.create(await prepareQuotation(req.body, req.auth.userId, null));
+  if ((req.body?.status ?? "Draft") !== "Draft") {
+    assertPermission(req, "quotations.change-status");
+  }
+  const values = await prepareQuotation(req.body, req.auth.userId, null);
+  const item = await Quotation.create(values);
   if (item.lead) await Lead.updateOne({ _id: item.lead }, { $addToSet: { quotations: item._id }, $set: { quotationAmount: item.grandTotal } });
   const populated = await populateQuotation(Quotation.findById(item._id));
   res.status(201).json({ success: true, data: { item: populated } });
@@ -162,8 +167,12 @@ export const updateQuotation = asyncHandler(async (req, res) => {
   if (!validId(req.params.id)) throw new AppError("Invalid quotation ID", 400, "INVALID_ID");
   const item = await Quotation.findOne({ _id: req.params.id, isActive: { $ne: false } });
   if (!item) throw new AppError("Quotation not found", 404, "QUOTATION_NOT_FOUND");
+  if ((req.body?.status ?? item.status) !== item.status) {
+    assertPermission(req, "quotations.change-status");
+  }
   const previousLead = item.lead ? String(item.lead) : null;
-  Object.assign(item, await prepareQuotation(req.body, req.auth.userId, item));
+  const values = await prepareQuotation(req.body, req.auth.userId, item);
+  Object.assign(item, values);
   await item.save();
   if (previousLead && previousLead !== String(item.lead || "")) {
     await Lead.updateOne({ _id: previousLead }, { $pull: { quotations: item._id } });

@@ -11,6 +11,9 @@ import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import DataPagination, { usePagination } from "@/components/common/data-pagination";
+import { useForm, type Resolver } from "react-hook-form";
+import { zodResolver } from "@hookform/resolvers/zod";
+import { salaryAdvanceSchema, salaryDeductionSchema } from "@/lib/validation/phase13";
 
 const DED_TYPES = ["Penalty", "Damage / loss", "Other"];
 
@@ -20,6 +23,8 @@ export default function AdvancesPage() {
   const [open, setOpen] = useState(false);
   const [adv, setAdv] = useState({ emp: "", amount: "", date: d(0), reason: "", emi: "" });
   const [ded, setDed] = useState({ emp: "", month: monthKey(0), type: DED_TYPES[0], amount: "", note: "" });
+  const advanceForm = useForm<{ emp: string; gross: number; amount: string; date: string; reason: string; emi: string }>({ defaultValues: { emp: "", gross: 0, amount: "", date: d(0), reason: "", emi: "" }, resolver: zodResolver(salaryAdvanceSchema) as unknown as Resolver<{ emp: string; gross: number; amount: string; date: string; reason: string; emi: string }>, mode: "onSubmit" });
+  const deductionForm = useForm<typeof ded>({ defaultValues: ded, resolver: zodResolver(salaryDeductionSchema) as unknown as Resolver<typeof ded>, mode: "onSubmit" });
   const active = s.employees.filter((e) => e.status === "Active");
   const name = (id: number) => s.employees.find((e) => e.id === id)?.name ?? "—";
   const person = (id: string) => s.employees.find((e) => String(e.id) === id);
@@ -31,13 +36,12 @@ export default function AdvancesPage() {
   const emi = open_.reduce((t, a) => t + advanceDue(a), 0);
 
   const emp = person(adv.emp), amt = Number(adv.amount), em = Number(adv.emi);
-  const advErr = !emp ? "Select an employee." : !(amt > 0) ? "Enter the advance amount." : emp && amt > emp.gross * 2 ? `Advance is more than 2× monthly salary (${inr(emp.gross * 2)}). Get owner approval.` : !(em > 0) ? "Enter monthly recovery (EMI)." : em > amt ? "EMI cannot exceed the advance." : "";
   const demp = person(ded.emp), damt = Number(ded.amount);
-  const dedErr = !demp ? "Select an employee." : !(damt > 0) ? "Enter the amount." : !ded.note.trim() ? "Add a note so the employee can see why." : "";
-  const error = tab === "adv" ? advErr : dedErr;
+  const error = tab === "adv" ? String(Object.values(advanceForm.formState.errors).find((issue) => issue)?.message ?? "") : String(Object.values(deductionForm.formState.errors).find((issue) => issue)?.message ?? "");
 
-  const save = () => {
-    if (error) return;
+  const save = async () => {
+    if (tab === "adv") { advanceForm.reset({ ...adv, gross: emp?.gross ?? 0 }); if (!(await advanceForm.trigger())) return; }
+    else { deductionForm.reset(ded); if (!(await deductionForm.trigger())) return; }
     if (tab === "adv" && emp) update((st) => ({ ...st, advances: [{ id: Date.now(), empId: emp.id, amount: amt, date: adv.date, reason: adv.reason, emi: em, recovered: 0 }, ...st.advances] }));
     if (tab === "ded" && demp) update((st) => ({ ...st, deductions: [{ id: Date.now(), empId: demp.id, month: ded.month, type: ded.type, amount: damt, note: ded.note }, ...st.deductions] }));
     setOpen(false);
@@ -46,7 +50,7 @@ export default function AdvancesPage() {
   return (
     <div className="!space-y-2">
       <PageHeader title="Advances & deductions" subtitle="Salary advances recovered by EMI, plus one-time deductions. Payroll picks both up automatically.">
-        <Button size="lg" className={darkBtn} onClick={() => { setAdv({ emp: "", amount: "", date: d(0), reason: "", emi: "" }); setDed({ emp: "", month: monthKey(0), type: DED_TYPES[0], amount: "", note: "" }); setOpen(true); }}><Plus /> {tab === "adv" ? "Give advance" : "Add deduction"}</Button>
+        <Button size="lg" className={darkBtn} onClick={() => { const nextAdv = { emp: "", amount: "", date: d(0), reason: "", emi: "" }; const nextDed = { emp: "", month: monthKey(0), type: DED_TYPES[0], amount: "", note: "" }; setAdv(nextAdv); setDed(nextDed); advanceForm.reset({ ...nextAdv, gross: 0 }); deductionForm.reset(nextDed); setOpen(true); }}><Plus /> {tab === "adv" ? "Give advance" : "Add deduction"}</Button>
       </PageHeader>
 
       <div className="grid gap-4 md:grid-cols-3">

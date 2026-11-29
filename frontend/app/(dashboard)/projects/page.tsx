@@ -15,6 +15,11 @@ import { getAllPages } from "@/lib/api-pagination";
 import TableSkeleton from "@/components/common/TableSkeleton";
 import DataPagination, { usePagination } from "@/components/common/data-pagination";
 import EmployeePicker, { type EmployeeOption } from "@/components/hr/employee-picker";
+import { useForm, type Resolver } from "react-hook-form";
+import { zodResolver } from "@hookform/resolvers/zod";
+import { projectSchema } from "@/lib/validation/project";
+import { FieldError, RequiredFieldLegend, RequiredIndicator } from "@/components/forms/form-field";
+import { handleApiFormError } from "@/lib/api-error";
 
 const STAGES = ["Survey approved", "Material dispatched", "Structure", "Panels mounted", "Wiring & inverter", "Net-meter & inspection", "Commissioned"];
 const NET = ["Not applied", "Applied", "Approved", "Installed"];
@@ -65,6 +70,7 @@ export default function ProjectsPage() {
   const [q, setQ] = useState("");
   const [filter, setFilter] = useState("all");
   const [draft, setDraft] = useState<Project>(blank());
+  const form = useForm<Project>({ defaultValues: blank(), resolver: zodResolver(projectSchema) as unknown as Resolver<Project>, mode: "onSubmit" });
   const [formOpen, setFormOpen] = useState(false);
   const [viewId, setViewId] = useState<string | null>(null);
   const view = list.find((p) => p.id === viewId);
@@ -99,31 +105,29 @@ export default function ProjectsPage() {
     [list, q, filter],
   );
   const pagination = usePagination(rows, { resetKey: `${q}|${filter}` });
-  const set = (k: keyof Project) => (v: string) => setDraft((s) => ({ ...s, [k]: v }));
-  const openForm = (p: Project) => { setDraft({ ...p }); setFormOpen(true); };
-  const error = !draft.customerId ? "Select a customer." : !draft.location.trim() ? "Site address is required." : !(Number(draft.kw) > 0) ? "Enter system size in kW." : draft.target < draft.start ? "Target date is before start date." : "";
-  const save = async () => {
-    if (error) return;
+  const set = (k: keyof Project) => (v: string) => { setDraft((s) => ({ ...s, [k]: v })); form.setValue(k, v as never, { shouldDirty: true, shouldValidate: true }); };
+  const openForm = (p: Project) => { setDraft({ ...p }); form.reset({ ...p }); setFormOpen(true); };
+  const save = form.handleSubmit(async (values) => {
     setBusy(true);
     setRequestError("");
     try {
       const payload = {
-        customerId: draft.customerId, siteSurveyId: draft.surveyId || null, siteAddress: draft.location, systemSizeKw: Number(draft.kw),
-        stage: draft.stage,
-        engineerId: !draft.engineerId ? null : engineers.some((engineer) => engineer.id === draft.engineerId) ? draft.engineerId : draft.id ? undefined : null,
-        installationTeamId: draft.teamId || null,
-        startDate: draft.start, targetDate: draft.target, netMeteringStatus: draft.netMeter,
-        subsidyStatus: draft.subsidy, notes: draft.notes,
+        customerId: values.customerId, siteSurveyId: values.surveyId || null, siteAddress: values.location, systemSizeKw: Number(values.kw),
+        stage: values.stage,
+        engineerId: !values.engineerId ? null : engineers.some((engineer) => engineer.id === values.engineerId) ? values.engineerId : values.id ? undefined : null,
+        installationTeamId: values.teamId || null,
+        startDate: values.start, targetDate: values.target, netMeteringStatus: values.netMeter,
+        subsidyStatus: values.subsidy, notes: values.notes,
       };
-      const response = draft.id ? await api.patch(`/solar-projects/${draft.id}`, payload) : await api.post("/solar-projects", payload);
+      const response = values.id ? await api.patch(`/solar-projects/${values.id}`, payload, { suppressGlobalErrorToast: true }) : await api.post("/solar-projects", payload, { suppressGlobalErrorToast: true });
       const saved = fromApi(response.data?.data?.item);
-      setList((current) => draft.id ? current.map((item) => item.id === saved.id ? saved : item) : [saved, ...current]);
+      setList((current) => values.id ? current.map((item) => item.id === saved.id ? saved : item) : [saved, ...current]);
       setFormOpen(false);
     } catch (error) {
-      const err = error as { userMessage?: string; message?: string };
-      setRequestError(err.userMessage || err.message || "Could not save project.");
+      const result = handleApiFormError<Project>(error, { setError: form.setError, fallback: "Could not save project." });
+      setRequestError(result.hasFieldErrors ? "Correct the highlighted fields and try again." : "");
     } finally { setBusy(false); }
-  };
+  });
   const advance = async (project: Project) => {
     const next = STAGES[idx(project) + 1];
     if (!next) return;
@@ -204,7 +208,8 @@ export default function ProjectsPage() {
         <DataPagination {...pagination.props} itemLabel="projects" />
       </Panel>
 
-      <SideSheet open={formOpen} onOpenChange={setFormOpen} title={draft.id ? "Edit project" : "New project"} description="Site, schedule and approval details." error={error} busy={busy} saveLabel="Save project" onSave={save}>
+      <SideSheet open={formOpen} onOpenChange={setFormOpen} title={draft.id ? "Edit project" : "New project"} description="Site, schedule and approval details." error="" busy={busy} saveLabel="Save project" onSave={save}>
+        <RequiredFieldLegend />
         <Tabs defaultValue="project">
           <TabsList className={tabsListCls}>
             <TabsTrigger value="project" className={tabCls}>Project</TabsTrigger>
@@ -213,29 +218,33 @@ export default function ProjectsPage() {
           </TabsList>
           <TabsContent value="project" className="grid gap-4 sm:grid-cols-2">
             {draft.code && <TextField label="Project code" value={draft.code} onChange={() => undefined} disabled />}
-            <TextField label="System size (kW)" type="number" min={0} value={draft.kw} onChange={set("kw")} />
+            <div><TextField label={<>System size (kW)<RequiredIndicator /></>} type="number" min={0} value={draft.kw} onChange={set("kw")} /><FieldError id="project-capacity-error">{form.formState.errors.kw?.message}</FieldError></div>
             <div className="grid gap-2 sm:col-span-2">
-              <label className="text-sm font-semibold text-slate-800">Customer</label>
+              <label className="text-sm font-semibold text-slate-800">Customer<RequiredIndicator /></label>
               <Select value={draft.customerId || null} onValueChange={(id) => {
                 const customer = customers.find((entry) => entry.id === id);
                 setDraft((current) => ({ ...current, customerId: id ?? "", customer: customer?.name ?? "", surveyId: "" }));
+                form.setValue("customerId", id ?? "", { shouldDirty: true, shouldValidate: true });
+                form.setValue("surveyId", "", { shouldDirty: true });
               }}>
                 <SelectTrigger className="h-12 rounded-xl border-slate-200 bg-white"><SelectValue placeholder="Select customer" /></SelectTrigger>
                 <SelectContent>{customers.map((entry) => <SelectItem key={entry.id} value={entry.id}>{entry.name}</SelectItem>)}</SelectContent>
               </Select>
+              <FieldError id="project-customer-error">{form.formState.errors.customerId?.message}</FieldError>
             </div>
-            <div className="grid gap-2 sm:col-span-2"><label className="text-sm font-semibold text-slate-800">Completed site survey (optional)</label><Select value={draft.surveyId || null} onValueChange={(id) => setDraft((current) => ({ ...current, surveyId: id ?? "" }))}><SelectTrigger className="h-12 rounded-xl border-slate-200 bg-white"><SelectValue placeholder="Select a completed survey" /></SelectTrigger><SelectContent>{surveys.filter((survey) => survey.customerId === draft.customerId).map((survey) => <SelectItem key={survey.id} value={survey.id}>{survey.name}</SelectItem>)}</SelectContent></Select></div>
-            <TextField className="sm:col-span-2" label="Site address" value={draft.location} onChange={set("location")} placeholder="Area, city" />
+            <div className="grid gap-2 sm:col-span-2"><label className="text-sm font-semibold text-slate-800">Completed site survey (optional)</label><Select value={draft.surveyId || null} onValueChange={(id) => { setDraft((current) => ({ ...current, surveyId: id ?? "" })); form.setValue("surveyId", id ?? "", { shouldDirty: true }); }}><SelectTrigger className="h-12 rounded-xl border-slate-200 bg-white"><SelectValue placeholder="Select a completed survey" /></SelectTrigger><SelectContent>{surveys.filter((survey) => survey.customerId === draft.customerId).map((survey) => <SelectItem key={survey.id} value={survey.id}>{survey.name}</SelectItem>)}</SelectContent></Select></div>
+            <div className="sm:col-span-2"><TextField label={<>Site address<RequiredIndicator /></>} value={draft.location} onChange={set("location")} placeholder="Area, city" /><FieldError id="project-address-error">{form.formState.errors.location?.message}</FieldError></div>
             <EmployeePicker label="Site engineer" value={draft.engineerId} options={engineers} includeUnassigned fallbackName={draft.engineer} fallbackSecondary={draft.engineerSecondary} onChange={(engineerId) => {
               const selected = engineers.find((entry) => entry.id === engineerId);
               setDraft((current) => ({ ...current, engineerId, engineer: selected?.name ?? "", engineerSecondary: selected ? `${selected.code}${selected.designation ? ` · ${selected.designation}` : ""}` : "" }));
+              form.setValue("engineerId", engineerId, { shouldDirty: true, shouldValidate: true });
             }} />
-            <div className="grid gap-2"><label className="text-sm font-semibold text-slate-800">Installation team</label><Select value={draft.teamId || null} onValueChange={(id) => setDraft((current) => ({ ...current, teamId: id ?? "", crew: teams.find((entry) => entry.id === id)?.name ?? "" }))}><SelectTrigger className="h-12 rounded-xl border-slate-200 bg-white"><SelectValue placeholder="Select team" /></SelectTrigger><SelectContent>{teams.map((entry) => <SelectItem key={entry.id} value={entry.id}>{entry.name}</SelectItem>)}</SelectContent></Select></div>
+            <div className="grid gap-2"><label className="text-sm font-semibold text-slate-800">Installation team</label><Select value={draft.teamId || null} onValueChange={(id) => { setDraft((current) => ({ ...current, teamId: id ?? "", crew: teams.find((entry) => entry.id === id)?.name ?? "" })); form.setValue("teamId", id ?? "", { shouldDirty: true }); }}><SelectTrigger className="h-12 rounded-xl border-slate-200 bg-white"><SelectValue placeholder="Select team" /></SelectTrigger><SelectContent>{teams.map((entry) => <SelectItem key={entry.id} value={entry.id}>{entry.name}</SelectItem>)}</SelectContent></Select></div>
           </TabsContent>
           <TabsContent value="schedule" className="grid gap-4 sm:grid-cols-2">
             <SelectField className="sm:col-span-2" label="Current stage" value={draft.stage} onChange={set("stage")} options={STAGES} />
-            <TextField label="Start date" type="date" value={draft.start} onChange={set("start")} />
-            <TextField label="Target completion" type="date" value={draft.target} onChange={set("target")} />
+            <div><TextField label={<>Start date<RequiredIndicator /></>} type="date" value={draft.start} onChange={set("start")} /><FieldError id="project-start-error">{form.formState.errors.start?.message}</FieldError></div>
+            <div><TextField label={<>Target completion<RequiredIndicator /></>} type="date" value={draft.target} onChange={set("target")} /><FieldError id="project-target-error">{form.formState.errors.target?.message}</FieldError></div>
           </TabsContent>
           <TabsContent value="approvals" className="grid gap-4 sm:grid-cols-2">
             <SelectField label="Net-meter" value={draft.netMeter} onChange={set("netMeter")} options={NET} />

@@ -10,6 +10,10 @@ import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import DataPagination, { usePagination } from "@/components/common/data-pagination";
+import { useForm, type Resolver } from "react-hook-form";
+import { zodResolver } from "@hookform/resolvers/zod";
+import { shiftSchema } from "@/lib/validation/hr";
+import { FieldError, RequiredIndicator } from "@/components/forms/form-field";
 
 const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 const hours = (s: Shift) => { const [a, b] = [s.start, s.end].map((t) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3))); return ((b - a) / 60).toFixed(1).replace(".0", ""); };
@@ -19,9 +23,10 @@ export default function ShiftsPage() {
   const [s, update] = useHr();
   const blank: Shift = { id: 0, name: "", start: "09:30", end: "18:30", offDay: "Sunday", grace: 15 };
   const [draft, setDraft] = useState<Shift>(blank);
+  const validation = useForm<Shift>({ defaultValues: blank, resolver: zodResolver(shiftSchema) as unknown as Resolver<Shift>, mode: "onSubmit" });
   const [open, setOpen] = useState(false);
   const [viewShift, setViewShift] = useState<Shift | null>(null);
-  const set = (k: keyof Shift) => (v: string) => setDraft((x) => ({ ...x, [k]: k === "grace" ? Number(v) : v }));
+  const set = (k: keyof Shift) => (v: string) => { const value = k === "grace" ? Number(v) : v; setDraft((x) => ({ ...x, [k]: value })); validation.setValue(k, value as never, { shouldValidate: validation.formState.isSubmitted }); };
   const error = !draft.name.trim() ? "Shift name is required." : draft.end <= draft.start ? "End time must be after start time." : "";
   const save = () => {
     if (error) return;
@@ -35,7 +40,7 @@ export default function ShiftsPage() {
   return (
     <div className="!space-y-2">
       <PageHeader title="Shifts & work schedules" subtitle="Office and site timings, weekly off and grace time. Assign every employee to a shift.">
-        <Button size="lg" className={darkBtn} onClick={() => { setDraft(blank); setOpen(true); }}><Plus /> Add shift</Button>
+        <Button size="lg" className={darkBtn} onClick={() => { setDraft(blank); validation.reset(blank); setOpen(true); }}><Plus /> Add shift</Button>
       </PageHeader>
 
       <div className="grid gap-4 md:grid-cols-3">
@@ -51,7 +56,7 @@ export default function ShiftsPage() {
               <div><p className="text-lg font-bold">{x.name} shift</p><p className="text-sm text-muted-foreground">{t12(x.start)} – {t12(x.end)} · {hours(x)} hrs</p></div>
               <div className="flex gap-1">
                 <Button variant="ghost" size="icon" aria-label={`View details for ${x.name}`} title="View details" onClick={() => setViewShift(x)}><Eye /></Button>
-                <Button variant="ghost" size="icon" aria-label={`Edit ${x.name}`} title="Edit shift" onClick={() => { setDraft({ ...x }); setOpen(true); }}><Pencil /></Button>
+                <Button variant="ghost" size="icon" aria-label={`Edit ${x.name}`} title="Edit shift" onClick={() => { setDraft({ ...x }); validation.reset({ ...x }); setOpen(true); }}><Pencil /></Button>
               </div>
             </div>
             <div className="mt-3 flex flex-wrap gap-1.5"><Chip>Off: {x.offDay}</Chip><Chip>Grace {x.grace} min</Chip><Chip>{active.filter((e) => e.shift === x.name).length} employees</Chip></div>
@@ -83,11 +88,11 @@ export default function ShiftsPage() {
         <DataPagination {...rosterPagination.props} itemLabel="employees" />
       </Panel>
 
-      <SideSheet open={open} onOpenChange={setOpen} title={draft.id ? "Edit shift" : "New shift"} description="Timings, weekly off and how late is too late." error={error} saveLabel="Save shift" onSave={save}>
+      <SideSheet open={open} onOpenChange={setOpen} title={draft.id ? "Edit shift" : "New shift"} description="Timings, weekly off and how late is too late." error={error || String(Object.values(validation.formState.errors)[0]?.message ?? "")} saveLabel="Save shift" onSave={() => void validation.handleSubmit(save)()}>
         <div className="grid gap-4 sm:grid-cols-2">
-          <TextField className="sm:col-span-2" label="Shift name" value={draft.name} onChange={set("name")} placeholder="Site" />
-          <TextField label="Start time" type="time" value={draft.start} onChange={set("start")} />
-          <TextField label="End time" type="time" value={draft.end} onChange={set("end")} />
+          <div className="sm:col-span-2"><TextField label={<>Shift name<RequiredIndicator /></>} value={draft.name} onChange={set("name")} placeholder="Site" /><FieldError id="shift-name-error">{validation.formState.errors.name?.message}</FieldError></div>
+          <div><TextField label={<>Start time<RequiredIndicator /></>} type="time" value={draft.start} onChange={set("start")} /><FieldError id="shift-start-error">{validation.formState.errors.start?.message}</FieldError></div>
+          <div><TextField label={<>End time<RequiredIndicator /></>} type="time" value={draft.end} onChange={set("end")} /><FieldError id="shift-end-error">{validation.formState.errors.end?.message}</FieldError></div>
           <SelectField label="Weekly off" value={draft.offDay} onChange={set("offDay")} options={DAYS} />
           <TextField label="Grace time (minutes)" type="number" min={0} value={String(draft.grace)} onChange={set("grace")} />
         </div>
@@ -102,7 +107,7 @@ export default function ShiftsPage() {
           description="Work schedule and assigned employees."
           footer={<>
             <Button variant="outline" size="lg" className={outBtn} onClick={() => setViewShift(null)}>Close</Button>
-            <Button size="lg" className={darkBtn} onClick={() => { setDraft({ ...viewShift }); setViewShift(null); setOpen(true); }}><Pencil /> Edit shift</Button>
+            <Button size="lg" className={darkBtn} onClick={() => { setDraft({ ...viewShift }); validation.reset({ ...viewShift }); setViewShift(null); setOpen(true); }}><Pencil /> Edit shift</Button>
           </>}
         >
           <div className="space-y-3">

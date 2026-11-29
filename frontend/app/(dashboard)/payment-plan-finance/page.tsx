@@ -10,6 +10,10 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import DataPagination, { usePagination } from "@/components/common/data-pagination";
+import { useForm, type Resolver } from "react-hook-form";
+import { zodResolver } from "@hookform/resolvers/zod";
+import { paymentSchema } from "@/lib/validation/finance";
+import { localFinancePlanSchema } from "@/lib/validation/phase13";
 
 /* =====================================================================
    Payments, Plans & Loan — ek hi page
@@ -115,6 +119,8 @@ export default function PaymentsPage() {
   const [planOpen, setPlanOpen] = useState(false);
   const [pay, setPay] = useState<PayDraft>({ account: label(SEED[0]), amount: "", mode: "UPI", date: d(0), ref: "" });
   const [plan, setPlan] = useState<PlanDraft>({ account: label(SEED[0]), advance: "", loan: "", provider: "", rest: REST_TYPES[0], count: "6", first: d(0) });
+  const paymentForm = useForm<PayDraft>({ defaultValues: pay, resolver: zodResolver(paymentSchema) as unknown as Resolver<PayDraft>, mode: "onSubmit" });
+  const planForm = useForm<PlanDraft & { total: number }>({ defaultValues: { ...plan, total: SEED[0].total }, resolver: zodResolver(localFinancePlanSchema) as unknown as Resolver<PlanDraft & { total: number }>, mode: "onSubmit" });
   const view = list.find((a) => a.id === viewId);
 
   const rows = useMemo(
@@ -157,7 +163,8 @@ export default function PaymentsPage() {
     : !(amount > 0) ? "Enter the amount received."
     : amount > out ? `${source === "Loan" ? "Loan pending" : "Customer outstanding"} sirf ${inr(out)} hai.`
     : pay.mode !== "Cash" && !pay.ref.trim() ? "Add UTR / cheque / reference number." : "";
-  const savePay = () => {
+  const savePay = async () => {
+    paymentForm.reset(pay); if (!(await paymentForm.trigger())) return;
     if (payError || !payTarget || !pc) return;
     setList((p) => p.map((a) => a.id !== payTarget.id ? a : {
       ...a,
@@ -186,7 +193,8 @@ export default function PaymentsPage() {
     : kisht && (count < 2 || count > 36) ? "Kisht 2 se 36 ke beech rakho."
     : kisht && planTarget.total - adv - loan <= 0 ? "Kisht ke liye baaki amount bachna chahiye." : "";
   const preview = planTarget && !planError ? buildSchedule(planTarget.total, adv, loan, kisht, count, plan.first) : [];
-  const savePlan = () => {
+  const savePlan = async () => {
+    planForm.reset({ ...plan, total: planTarget?.total ?? 0 }); if (!(await planForm.trigger())) return;
     if (planError || !planTarget) return;
     setList((p) => p.map((a) => a.id !== planTarget.id ? a : {
       ...a, schedule: preview,
@@ -384,7 +392,7 @@ export default function PaymentsPage() {
       )}
 
       {/* ---------- Record payment ---------- */}
-      <SideSheet open={payOpen} onOpenChange={setPayOpen} title="Record payment" description="Customer ka payment customer milestone me jata hai, loan disbursement loan milestone me." error={payError} saveLabel="Save payment" onSave={savePay}>
+      <SideSheet open={payOpen} onOpenChange={setPayOpen} title="Record payment" description="Customer ka payment customer milestone me jata hai, loan disbursement loan milestone me." error={payError || String(Object.values(paymentForm.formState.errors).find((issue) => issue)?.message ?? "")} saveLabel="Save payment" onSave={savePay}>
         <div className="grid gap-4 sm:grid-cols-2">
           <SelectField className="sm:col-span-2" label="Customer / project" value={pay.account} onChange={setP("account")} options={list.map(label)} />
           {payTarget && pc && (
@@ -401,7 +409,7 @@ export default function PaymentsPage() {
       </SideSheet>
 
       {/* ---------- Set / edit plan ---------- */}
-      <SideSheet open={planOpen} onOpenChange={setPlanOpen} title="Payment plan" description="Sirf advance, loan (agar hai) aur baaki payment ka tarika batao. Schedule apne aap ban jayega." error={planError} saveLabel="Save plan" onSave={savePlan}>
+      <SideSheet open={planOpen} onOpenChange={setPlanOpen} title="Payment plan" description="Sirf advance, loan (agar hai) aur baaki payment ka tarika batao. Schedule apne aap ban jayega." error={planError || String(Object.values(planForm.formState.errors).find((issue) => issue)?.message ?? "")} saveLabel="Save plan" onSave={savePlan}>
         <div className="grid gap-4 sm:grid-cols-2">
           <SelectField className="sm:col-span-2" label="Project / customer" value={plan.account} onChange={setPl("account")} options={list.map(label)} />
           {planTarget && <p className="-mt-2 text-sm text-muted-foreground sm:col-span-2">Project value: <span className="font-semibold text-foreground">{inr(planTarget.total)}</span></p>}

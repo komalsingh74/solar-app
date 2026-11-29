@@ -14,6 +14,10 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import EmployeePicker, { type EmployeeOption } from "@/components/hr/employee-picker";
+import { useForm, type Resolver } from "react-hook-form";
+import { zodResolver } from "@hookform/resolvers/zod";
+import { serviceTicketSchema, resolutionSchema } from "@/lib/validation/service-amc";
+import { handleApiFormError } from "@/lib/api-error";
 
 const CATS = ["Low generation", "Inverter error", "Net-meter issue", "Wiring / leakage", "Panel cleaning / AMC", "Billing query"];
 const PRIO = ["Critical", "High", "Medium", "Low"];
@@ -71,6 +75,8 @@ export default function ServicePage() {
   const [q, setQ] = useState("");
   const [filter, setFilter] = useState("all");
   const [draft, setDraft] = useState<Ticket>(blank());
+  const validation = useForm<{ customerId: string; projectId: string; category: string; priority: string; warranty: string; technicianId: string; desc: string }>({ defaultValues: { customerId: "", projectId: "", category: CATS[0], priority: "Medium", warranty: "In warranty", technicianId: "", desc: "" }, resolver: zodResolver(serviceTicketSchema) as unknown as Resolver<{ customerId: string; projectId: string; category: string; priority: string; warranty: string; technicianId: string; desc: string }>, mode: "onSubmit" });
+  const resolutionValidation = useForm<{ note: string }>({ defaultValues: { note: "" }, resolver: zodResolver(resolutionSchema) as unknown as Resolver<{ note: string }>, mode: "onSubmit" });
   const [formOpen, setFormOpen] = useState(false);
   const [viewId, setViewId] = useState<string | null>(null);
   const [note, setNote] = useState("");
@@ -140,7 +146,8 @@ export default function ServicePage() {
   };
   const resolve = async (id: string) => {
     try {
-      const response = await api.patch(`/service-tickets/${id}/status`, { status: "Resolved", resolution: note });
+      resolutionValidation.reset({ note }); if (!(await resolutionValidation.trigger())) return;
+      const response = await api.patch(`/service-tickets/${id}/status`, { status: "Resolved", resolution: note }, { suppressGlobalErrorToast: true });
       setList((current) => current.map((ticket) => ticket.id === id ? fromApi(response.data?.data?.item) : ticket));
       setNote("");
     } catch (error) {
@@ -161,15 +168,14 @@ export default function ServicePage() {
     }
   };
 
-  const set = (k: "phone" | "category" | "priority" | "warranty" | "tech" | "desc") => (v: string) => setDraft((s) => ({ ...s, [k]: v }));
+  const set = (k: "phone" | "category" | "priority" | "warranty" | "tech" | "desc") => (v: string) => { setDraft((s) => ({ ...s, [k]: v })); if (["category", "priority", "warranty", "desc"].includes(k)) validation.setValue(k as "category" | "priority" | "warranty" | "desc", v as never); };
   const selectCustomer = (id: string) => {
     const customer = customers.find((item) => item.id === id);
-    setDraft((current) => ({ ...current, customerId: id, customer: customer?.name ?? "", phone: customer?.phone ?? "", projectId: "", project: "" }));
+    setDraft((current) => ({ ...current, customerId: id, customer: customer?.name ?? "", phone: customer?.phone ?? "", projectId: "", project: "" })); validation.setValue("customerId", id); validation.setValue("projectId", "");
   };
-  const openForm = (t: Ticket) => { setDraft({ ...t }); setFormOpen(true); };
-  const error = !draft.customerId ? "Select a customer." : !draft.desc.trim() ? "Describe the problem." : "";
+  const openForm = (t: Ticket) => { setDraft({ ...t }); validation.reset({ customerId: t.customerId, projectId: t.projectId, category: t.category, priority: t.priority, warranty: t.warranty, technicianId: t.technicianId, desc: t.desc }); setFormOpen(true); };
   const save = async () => {
-    if (error) return;
+    validation.reset({ customerId: draft.customerId, projectId: draft.projectId, category: draft.category, priority: draft.priority, warranty: draft.warranty, technicianId: draft.technicianId, desc: draft.desc }); if (!(await validation.trigger())) return;
     setSaving(true);
     setRequestError("");
     try {
@@ -180,16 +186,15 @@ export default function ServicePage() {
         description: draft.desc,
       };
       const response = draft.id
-        ? await api.patch(`/service-tickets/${draft.id}`, payload)
-        : await api.post("/service-tickets", payload);
+        ? await api.patch(`/service-tickets/${draft.id}`, payload, { suppressGlobalErrorToast: true })
+        : await api.post("/service-tickets", payload, { suppressGlobalErrorToast: true });
       const saved = fromApi(response.data?.data?.item);
       setList((current) => draft.id
         ? current.map((ticket) => ticket.id === draft.id ? saved : ticket)
         : [saved, ...current]);
       setFormOpen(false);
     } catch (reason) {
-      const err = reason as { userMessage?: string; message?: string };
-      setRequestError(err.userMessage || err.message || "Could not save complaint.");
+      const result = handleApiFormError(reason, { setError: validation.setError, fallback: "Could not save complaint." }); setRequestError(result.hasFieldErrors ? "Correct the highlighted fields and try again." : result.message);
     } finally { setSaving(false); }
   };
 
@@ -246,7 +251,7 @@ export default function ServicePage() {
         <DataPagination {...pagination.props} itemLabel="complaints" />
       </Panel>
 
-      <SideSheet open={formOpen} onOpenChange={setFormOpen} title={draft.id ? "Edit complaint" : "New complaint"} description="Priority decides the SLA: Critical 4h, High 24h, Medium 48h, Low 72h." error={error} busy={saving} saveLabel="Save complaint" onSave={save}>
+      <SideSheet open={formOpen} onOpenChange={setFormOpen} title={draft.id ? "Edit complaint" : "New complaint"} description="Priority decides the SLA: Critical 4h, High 24h, Medium 48h, Low 72h." error={Object.values(validation.formState.errors).map((entry) => entry?.message).filter(Boolean).join(" ")} busy={saving} saveLabel="Save complaint" onSave={save}>
         <div className="grid gap-4 sm:grid-cols-2">
           <label className="grid gap-2 sm:col-span-2">
             <span className="font-semibold text-slate-800">Customer</span>
@@ -299,8 +304,9 @@ export default function ServicePage() {
             {view.status !== "Resolved" ? (
               <div className="space-y-3 rounded-xl border border-slate-200 p-4">
                 <EmployeePicker label="Assign technician" value={view.technicianId} options={technicians} includeUnassigned fallbackName={view.tech === "Unassigned" ? "" : view.tech} fallbackSecondary={view.technicianSecondary} onChange={(technicianId) => void assign(view.id, technicianId)} />
-                <TextField label="Resolution note" value={note} onChange={setNote} placeholder="What was found and fixed" />
-                <Button size="lg" className={darkBtn} disabled={!note.trim()} onClick={() => void resolve(view.id)}><CheckCircle2 /> Mark resolved</Button>
+                <TextField label="Resolution note" value={note} onChange={(value) => { setNote(value); resolutionValidation.setValue("note", value); }} placeholder="What was found and fixed" />
+                {resolutionValidation.formState.errors.note?.message && <p role="alert" className="text-xs text-rose-600">{resolutionValidation.formState.errors.note.message}</p>}
+                <Button size="lg" className={darkBtn} onClick={() => void resolve(view.id)}><CheckCircle2 /> Mark resolved</Button>
               </div>
             ) : <div><p className="mb-1.5 text-sm font-semibold">Resolution</p><p className="text-muted-foreground">{view.resolution}</p></div>}
             <div>

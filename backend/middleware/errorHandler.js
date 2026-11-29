@@ -99,10 +99,9 @@ const errorHandler = (err, req, res, next) => {
     },
   };
 
-  // Detailed errors only in development
+  // Keep structured validation details in development without returning stacks.
   if (process.env.NODE_ENV !== "production") {
     response.error.details = err.details;
-    response.error.stack = err.stack;
   }
 
   res.status(statusCode).json(response);

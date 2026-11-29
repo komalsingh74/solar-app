@@ -10,9 +10,11 @@ import SubsidyApplication from "../models/SubsidyApplication.js";
 import AppError from "../utils/AppError.js";
 import asyncHandler from "../utils/asyncHandler.js";
 import nextSequence from "../services/nextSequence.js";
+import { assertPermission } from "../middleware/requirePermission.js";
 
 const stages = ["Survey approved", "Material dispatched", "Structure", "Panels mounted", "Wiring & inverter", "Net-meter & inspection", "Commissioned"];
 const validId = mongoose.isValidObjectId;
+const sameValue = (left, right) => String(left ?? "") === String(right ?? "");
 const paging = (query) => ({ page: Math.max(1, Number.parseInt(query.page, 10) || 1), limit: Math.min(100, Math.max(1, Number.parseInt(query.limit, 10) || 20)) });
 const asDate = (value, fallback) => {
   if (value === undefined) return fallback;
@@ -105,7 +107,15 @@ export const listSolarProjects = asyncHandler(async (req, res) => {
 });
 
 export const createSolarProject = asyncHandler(async (req, res) => {
-  const item = await SolarProject.create(await prepareProject(req.body, req.auth.userId, null));
+  const body = req.body ?? {};
+  if (body.engineerId || body.installationTeamId) {
+    assertPermission(req, "solar-projects.assign");
+  }
+  if ((body.stage ?? stages[0]) !== stages[0]) {
+    assertPermission(req, "solar-projects.change-stage");
+  }
+  const values = await prepareProject(body, req.auth.userId, null);
+  const item = await SolarProject.create(values);
   const populated = await populateProject(SolarProject.findById(item._id));
   res.status(201).json({ success: true, data: { item: populated } });
 });
@@ -114,7 +124,25 @@ export const updateSolarProject = asyncHandler(async (req, res) => {
   if (!validId(req.params.id)) throw new AppError("Invalid project ID", 400, "INVALID_ID");
   const item = await SolarProject.findOne({ _id: req.params.id, isActive: true });
   if (!item) throw new AppError("Project not found", 404, "PROJECT_NOT_FOUND");
-  Object.assign(item, await prepareProject(req.body, req.auth.userId, item));
+  const body = req.body ?? {};
+  const requestedEngineer = Object.hasOwn(body, "engineerId")
+    ? body.engineerId || null
+    : item.engineer;
+  const requestedTeam = Object.hasOwn(body, "installationTeamId")
+    ? body.installationTeamId || null
+    : item.installationTeam;
+  if (
+    !sameValue(item.engineer, requestedEngineer) ||
+    (Object.hasOwn(body, "engineerId") && item.engineerUserId != null) ||
+    !sameValue(item.installationTeam, requestedTeam)
+  ) {
+    assertPermission(req, "solar-projects.assign");
+  }
+  if (!sameValue(item.stage, body.stage ?? item.stage)) {
+    assertPermission(req, "solar-projects.change-stage");
+  }
+  const values = await prepareProject(req.body, req.auth.userId, item);
+  Object.assign(item, values);
   await item.save();
   const populated = await populateProject(SolarProject.findById(item._id));
   res.json({ success: true, data: { item: populated } });

@@ -12,6 +12,10 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import DataPagination, { usePagination } from "@/components/common/data-pagination";
+import { useForm, type Resolver } from "react-hook-form";
+import { zodResolver } from "@hookform/resolvers/zod";
+import { attendanceMarkSchema, leaveSchema } from "@/lib/validation/hr";
+import { FieldError, RequiredIndicator } from "@/components/forms/form-field";
 
 const MARKS: [string, string][] = [["P", "Present"], ["H", "Half day"], ["A", "Absent"], ["L", "Leave"]];
 const attTone: Record<string, Tone> = { P: "green", H: "amber", A: "red", L: "indigo", U: "red", W: "slate", "": "slate" };
@@ -27,6 +31,8 @@ export default function AttendancePage() {
   const [department, setDepartment] = useState("all");
   const [formOpen, setFormOpen] = useState(false);
   const [draft, setDraft] = useState({ emp: "", type: "Casual", from: d(1), to: d(1), reason: "" });
+  const leaveForm = useForm<typeof draft>({ defaultValues: draft, resolver: zodResolver(leaveSchema) as unknown as Resolver<typeof draft>, mode: "onSubmit" });
+  const markForm = useForm({ defaultValues: { date: attendanceDate, status: "P" as const }, resolver: zodResolver(attendanceMarkSchema) });
   const today = attendanceDate, sunday = isSunday(today);
   const active = s.employees.filter((e) => e.status === "Active");
   const departments = [...new Set(active.map((e) => e.dept).filter(Boolean))];
@@ -35,12 +41,13 @@ export default function AttendancePage() {
   const monthPagination = usePagination(active, { resetKey: month });
   const leavePagination = usePagination(s.leaves);
   const todayMarks = todayEmployees.map((e) => attOf(s, e, today));
-  const mark = (id: number, v: string) => update((st) => ({ ...st, att: { ...st.att, [`${today}|${id}`]: v } }));
-  const markAll = () => update((st) => { const att = { ...st.att }; todayEmployees.forEach((e) => { if (!att[`${today}|${e.id}`]) att[`${today}|${e.id}`] = "P"; }); return { ...st, att }; });
+  const mark = (id: number, v: string) => { markForm.setValue("date", today); markForm.setValue("status", v as "P" | "H" | "A" | "L"); void markForm.trigger().then((valid) => { if (valid) update((st) => ({ ...st, att: { ...st.att, [`${today}|${id}`]: v } })); }); };
+  const markAll = () => { markForm.setValue("date", today); markForm.setValue("status", "P"); void markForm.trigger().then((valid) => { if (valid) update((st) => { const att = { ...st.att }; todayEmployees.forEach((e) => { if (!att[`${today}|${e.id}`]) att[`${today}|${e.id}`] = "P"; }); return { ...st, att }; }); }); };
 
   const used = (empId: number, type: string) => s.leaves.filter((l) => l.empId === empId && l.type === type && l.status === "Approved").reduce((a, l) => a + l.days, 0);
   const left = (empId: number, type: string) => LEAVE_QUOTA[type] - used(empId, type);
   const emp = s.employees.find((e) => String(e.id) === draft.emp);
+  const setLeave = (key: keyof typeof draft, value: string) => { setDraft((current) => ({ ...current, [key]: value })); leaveForm.setValue(key, value, { shouldValidate: leaveForm.formState.isSubmitted }); };
   const days = rangeDates(draft.from, draft.to).filter((x) => !isSunday(x)).length;
   const error = !emp ? "Select an employee." : draft.to < draft.from ? "End date is before start date." : days === 0 ? "Selected dates are all weekly offs." : draft.type !== "Unpaid" && days > left(emp.id, draft.type) ? `Only ${left(emp.id, draft.type)} ${draft.type} leave days left. Choose Unpaid or fewer days.` : !draft.reason.trim() ? "Add a reason." : "";
   const apply = () => {
@@ -58,7 +65,7 @@ export default function AttendancePage() {
   return (
     <div className="!space-y-2">
       <PageHeader title="Attendance & leave" subtitle="Daily attendance, monthly summary and leave approvals. Loss-of-pay days go straight to payroll.">
-        <Button size="lg" className={darkBtn} onClick={() => { setDraft({ emp: "", type: "Casual", from: d(1), to: d(1), reason: "" }); setFormOpen(true); }}><Plus /> Apply leave</Button>
+        <Button size="lg" className={darkBtn} onClick={() => { const fresh = { emp: "", type: "Casual", from: d(1), to: d(1), reason: "" }; setDraft(fresh); leaveForm.reset(fresh); setFormOpen(true); }}><Plus /> Apply leave</Button>
       </PageHeader>
 
       <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
@@ -178,15 +185,16 @@ export default function AttendancePage() {
         )}
       </Panel>
 
-      <SideSheet open={formOpen} onOpenChange={setFormOpen} title="Apply leave" description="Approved paid leave is marked automatically in attendance. Unpaid leave becomes loss of pay." error={error} saveLabel="Submit request" onSave={apply}>
+      <SideSheet open={formOpen} onOpenChange={setFormOpen} title="Apply leave" description="Approved paid leave is marked automatically in attendance. Unpaid leave becomes loss of pay." error={error || String(Object.values(leaveForm.formState.errors)[0]?.message ?? "")} saveLabel="Submit request" onSave={() => void leaveForm.handleSubmit(apply)()}>
         <div className="grid gap-4 sm:grid-cols-2">
-          <EmployeePicker className="sm:col-span-2" label="Employee" value={draft.emp} onChange={(emp) => setDraft((current) => ({ ...current, emp }))} options={active.map((employee) => ({ id: String(employee.id), name: employee.name, code: employee.code, designation: employee.designation }))} placeholder="Select employee" />
-          <SelectField label="Leave type" value={draft.type} onChange={(v) => setDraft((x) => ({ ...x, type: v }))} options={TYPES} />
+          <EmployeePicker className="sm:col-span-2" label={<>Employee<RequiredIndicator /></>} value={draft.emp} onChange={(emp) => setLeave("emp", emp)} options={active.map((employee) => ({ id: String(employee.id), name: employee.name, code: employee.code, designation: employee.designation }))} placeholder="Select employee" />
+          <FieldError id="leave-employee-error">{leaveForm.formState.errors.emp?.message}</FieldError>
+          <SelectField label={<>Leave type<RequiredIndicator /></>} value={draft.type} onChange={(v) => setLeave("type", v)} options={TYPES} />
           <div className="flex items-end pb-3 text-sm text-muted-foreground">{emp && draft.type !== "Unpaid" ? `${left(emp.id, draft.type)} days left` : ""}</div>
-          <TextField label="From" type="date" value={draft.from} onChange={(v) => setDraft((x) => ({ ...x, from: v, to: v > x.to ? v : x.to }))} />
-          <TextField label="To" type="date" value={draft.to} onChange={(v) => setDraft((x) => ({ ...x, to: v }))} />
+          <div><TextField label={<>From<RequiredIndicator /></>} type="date" value={draft.from} onChange={(v) => { setLeave("from", v); if (v > draft.to) setLeave("to", v); }} /><FieldError id="leave-from-error">{leaveForm.formState.errors.from?.message}</FieldError></div>
+          <div><TextField label={<>To<RequiredIndicator /></>} type="date" value={draft.to} onChange={(v) => setLeave("to", v)} /><FieldError id="leave-to-error">{leaveForm.formState.errors.to?.message}</FieldError></div>
           <p className="text-sm sm:col-span-2">Working days requested (Sundays excluded): <span className="font-semibold">{days}</span></p>
-          <TextField className="sm:col-span-2" label="Reason" value={draft.reason} onChange={(v) => setDraft((x) => ({ ...x, reason: v }))} />
+          <div className="sm:col-span-2"><TextField className="sm:col-span-2" label={<>Reason<RequiredIndicator /></>} value={draft.reason} onChange={(v) => setLeave("reason", v)} /><FieldError id="leave-reason-error">{leaveForm.formState.errors.reason?.message}</FieldError></div>
         </div>
       </SideSheet>
     </div>

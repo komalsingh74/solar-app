@@ -29,7 +29,7 @@ function setup(verify) {
     showError: (message) => messages.push(message),
   });
   const fail = (status = 401, token = "current", extra = {}) => rejectResponse({
-    response: { status, data: { error: { code: "AUTH_INVALID" } } },
+    response: { status, data: { error: { code: "AUTH_INVALID", message: "Readable backend error" } } },
     config: { _authToken: token }, ...extra,
   }).catch(() => {});
   return { storage, location, messages, fail, checks: () => checks };
@@ -59,6 +59,15 @@ test("network failures, permission errors, cancellations and stale requests keep
   assert.equal(app.checks(), 1);
   assert.equal(app.storage.get("token"), "current");
   assert.equal(app.location.href, "/customers");
+});
+
+test("form-handled errors suppress the interceptor toast while ordinary API errors still toast", async () => {
+  const app = setup(async () => ({}));
+  await app.fail(409, "current", { config: { suppressGlobalErrorToast: true } });
+  assert.equal(app.messages.length, 0);
+
+  await app.fail(409);
+  assert.deepEqual(app.messages, ["Readable backend error"]);
 });
 
 test("a newer login survives an older session verification failure", async () => {

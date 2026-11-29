@@ -9,8 +9,24 @@ import User from "../models/userSchema.js";
 import AppError from "../utils/AppError.js";
 import asyncHandler from "../utils/asyncHandler.js";
 import { normalizePhone } from "../services/telephony/provider.service.js";
+import { assertPermission } from "../middleware/requirePermission.js";
 
 const parseDate = (value, fallback) => { const date = value ? new Date(value) : fallback; return !date || Number.isNaN(date.getTime()) ? null : date; };
+
+const hasGlobalCallbackScope = (req) =>
+  req.auth.role === "admin" || req.auth.isSuperAdmin === true;
+
+const callbackScopeFilter = (req, employeeId) => {
+  if (hasGlobalCallbackScope(req)) return {};
+  return {
+    $or: [
+      ...(employeeId ? [{ assignedTo: employeeId }] : []),
+      { assignedToUserId: req.auth.userId },
+      { assignedTo: req.auth.userId },
+      { createdBy: req.auth.userId },
+    ],
+  };
+};
 
 export const dashboard = asyncHandler(async (req, res) => {
   const now = new Date(); const start = parseDate(req.query.from, new Date(now.getFullYear(), now.getMonth(), now.getDate())); const end = parseDate(req.query.to, new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1));
@@ -85,22 +101,40 @@ export const createFollowUp = asyncHandler(async (req, res) => {
     notes: "Callback missed inbound call",
     createdBy: req.auth.userId,
   };
-  const existing = await FollowUp.exists({ callLogId: call._id });
-  const item = await FollowUp.findOneAndUpdate({ callLogId: call._id }, { $setOnInsert: { callLogId: call._id, ...values } }, { upsert: true, returnDocument: "after", setDefaultsOnInsert: true });
-  res.status(existing ? 200 : 201).json({ success: true, data: { item, alreadyExisted: Boolean(existing) } });
+  const callbackFilter = {
+    callLogId: call._id,
+    ...callbackScopeFilter(req, creator?.employeeId),
+  };
+  const existing = await FollowUp.findOne(callbackFilter);
+  if (existing) {
+    return res.status(200).json({ success: true, data: { item: existing, alreadyExisted: true } });
+  }
+  if (
+    values.assignedTo &&
+    String(values.assignedTo) !== String(creatorEmployee?._id ?? "")
+  ) {
+    assertPermission(req, "follow-ups.assign");
+  }
+
+  let item;
+  try {
+    item = await FollowUp.create({ callLogId: call._id, ...values });
+  } catch (error) {
+    const duplicateCallback = error?.code === 11000 && error.keyPattern?.callLogId;
+    if (!duplicateCallback) throw error;
+    const raced = await FollowUp.findOne(callbackFilter);
+    if (!raced) throw new AppError("Callback task not found", 404, "FOLLOW_UP_NOT_FOUND");
+    return res.status(200).json({ success: true, data: { item: raced, alreadyExisted: true } });
+  }
+  res.status(201).json({ success: true, data: { item, alreadyExisted: false } });
 });
 
 export const listFollowUps = asyncHandler(async (req, res) => {
   const filter = { callLogId: { $ne: null } };
-  if (!["Admin", "SuperAdmin"].includes(req.auth.role)) {
-    const user = await User.findById(req.auth.userId).select("employeeId").lean();
-    filter.$or = [
-      ...(user?.employeeId ? [{ assignedTo: user.employeeId }] : []),
-      { assignedToUserId: req.auth.userId },
-      { assignedTo: req.auth.userId },
-      { createdBy: req.auth.userId },
-    ];
-  }
+  const user = hasGlobalCallbackScope(req)
+    ? null
+    : await User.findById(req.auth.userId).select("employeeId").lean();
+  Object.assign(filter, callbackScopeFilter(req, user?.employeeId));
   if (["pending", "completed", "cancelled"].includes(req.query.status)) filter.status = req.query.status;
   const items = await FollowUp.find(filter).populate("callLogId", "providerCallId startedAt status ivrChoice").sort({ dueAt: 1 }).limit(100).lean();
   res.json({ success: true, data: { items } });
@@ -110,7 +144,7 @@ export const setFollowUpStatus = asyncHandler(async (req, res) => {
   const status = req.body?.status;
   if (!["pending", "completed", "cancelled"].includes(status)) throw new AppError("Status must be pending, completed or cancelled", 400, "INVALID_STATUS");
   const filter = { _id: req.params.id, callLogId: { $ne: null } };
-  if (!["Admin", "SuperAdmin"].includes(req.auth.role)) {
+  if (req.auth.role !== "admin" && req.auth.isSuperAdmin !== true) {
     const user = await User.findById(req.auth.userId).select("employeeId").lean();
     filter.$or = [
       ...(user?.employeeId ? [{ assignedTo: user.employeeId }] : []),

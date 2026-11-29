@@ -2,12 +2,14 @@
 
 import { Megaphone, TrendingUp, Zap } from "lucide-react";
 import { MasterPage, type MasterConfig } from "@/components/master/master-page";
+import { leadSourceSchema } from "@/lib/validation/lead-source";
 
 const cfg: MasterConfig = {
   title: "Lead source master",
   subtitle: "Website, referral, WhatsApp and call leads in one list.",
   addLabel: "Add source", entity: "source",
   endpoint: "/masters/lead-sources",
+  schema: leadSourceSchema,
   fromApi: (item) => ({
     id: String(item._id),
     name: String(item.sourceName ?? ""),

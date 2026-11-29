@@ -24,6 +24,11 @@ import api from "@/lib/api";
 import { getAllPages } from "@/lib/api-pagination";
 import TableSkeleton from "@/components/common/TableSkeleton";
 import DataPagination, { usePagination } from "@/components/common/data-pagination";
+import { useForm, type Resolver } from "react-hook-form";
+import { zodResolver } from "@hookform/resolvers/zod";
+import { subsidySchema } from "@/lib/validation/subsidy";
+import { FieldError, RequiredFieldLegend, RequiredIndicator } from "@/components/forms/form-field";
+import { handleApiFormError } from "@/lib/api-error";
 
 const stages = ["Documents", "Applied", "Inspection", "Net meter", "Commissioned", "Subsidy received"];
 const schemes = ["PM Surya Ghar", "PM-KUSUM", "State subsidy", "No subsidy"];
@@ -117,8 +122,8 @@ export default function SubsidyPage() {
         expectedSubsidy: application.subsidy, currentStage: id ? stages[editing?.stage ?? 0] : stages[0],
       };
       const response = id
-        ? await api.patch(`/subsidy-applications/${id}`, payload)
-        : await api.post("/subsidy-applications", payload);
+        ? await api.patch(`/subsidy-applications/${id}`, payload, { suppressGlobalErrorToast: true })
+        : await api.post("/subsidy-applications", payload, { suppressGlobalErrorToast: true });
       const saved = fromApi(response.data?.data?.item);
       setApps((list) => id ? list.map((item) => item.id === saved.id ? saved : item) : [saved, ...list]);
       setEditing(null);
@@ -126,6 +131,7 @@ export default function SubsidyPage() {
     } catch (error) {
       const err = error as { userMessage?: string; message?: string };
       setRequestError(err.userMessage || err.message || "Could not save application.");
+      throw error;
     }
   };
   const remove = async (application: App) => {
@@ -302,63 +308,75 @@ export default function SubsidyPage() {
 
 /* ---------- dialog ---------- */
 
-function NewApplication({ customers, projects, owners, initial, onClose, onSave }: { customers: Option[]; projects: ProjectOption[]; owners: Option[]; initial?: App; onClose: () => void; onSave: (a: { customerId: string; projectId: string; ownerId: string; kw: number; scheme: string; discom: string; appNo: string; subsidy: number }, id?: string) => void }) {
+function NewApplication({ customers, projects, owners, initial, onClose, onSave }: { customers: Option[]; projects: ProjectOption[]; owners: Option[]; initial?: App; onClose: () => void; onSave: (a: { customerId: string; projectId: string; ownerId: string; kw: number; scheme: string; discom: string; appNo: string; subsidy: number }, id?: string) => Promise<void> }) {
   const [f, setF] = useState({
     customer: initial?.customerId ?? "", project: initial?.projectId ?? "", owner: initial?.ownerId ?? "",
     kw: initial ? String(initial.kw) : "", scheme: initial?.scheme ?? schemes[0],
-    discom: initial?.discom ?? discoms[0], appNo: initial?.appNo ?? "", subsidy: initial ? String(initial.subsidy) : "",
+    discom: initial?.discom ?? discoms[0], appNo: initial?.appNo ?? "", subsidy: initial ? String(initial.subsidy) : "", stage: stages[initial?.stage ?? 0],
   });
-  const set = (k: keyof typeof f, v: string) => setF((p) => ({ ...p, [k]: v }));
+  const [saving, setSaving] = useState(false);
+  const form = useForm({ defaultValues: f, resolver: zodResolver(subsidySchema) as unknown as Resolver<typeof f>, mode: "onSubmit" });
+  const set = (k: keyof typeof f, v: string) => { setF((p) => ({ ...p, [k]: v })); form.setValue(k, v as never, { shouldDirty: true, shouldValidate: true }); };
+  const saveForm = form.handleSubmit(async (values) => {
+    setSaving(true);
+    try {
+      await onSave({ customerId: values.customer, projectId: values.project, ownerId: values.owner, kw: Number(values.kw), scheme: values.scheme, discom: values.discom, appNo: values.appNo.trim(), subsidy: Number(values.subsidy) }, initial?.id);
+    } catch (error) {
+      handleApiFormError<typeof f>(error, { setError: form.setError, fallback: "Could not save application." });
+    } finally { setSaving(false); }
+  });
 
   return (
     <Modal
       title={initial ? "Edit application" : "New application"}
       desc={initial ? "Update the customer, project, and application details." : "Start tracking a subsidy or net metering file."}
       submitLabel={initial ? "Update application" : "Save application"}
-      disabled={!f.customer.trim() || !(Number(f.kw) > 0)}
+      disabled={saving}
       onClose={onClose}
-      onSubmit={() =>
-        onSave({
-          customerId: f.customer, projectId: f.project, ownerId: f.owner, kw: Number(f.kw), scheme: f.scheme,
-          discom: f.discom, appNo: f.appNo.trim(), subsidy: Number(f.subsidy) || 0,
-        }, initial?.id)
-      }
+      onSubmit={() => { void saveForm(); }}
     >
-      <Field label="Customer" wide>
-        <select className={inputCls} value={f.customer} onChange={(e) => setF((current) => ({ ...current, customer: e.target.value, project: "" }))} autoFocus>
+      <RequiredFieldLegend />
+      <Field label={<>Customer<RequiredIndicator /></>} wide>
+        <select className={inputCls} value={f.customer} onChange={(e) => { const customer = e.target.value; setF((current) => ({ ...current, customer, project: "" })); form.setValue("customer", customer, { shouldDirty: true, shouldValidate: true }); form.setValue("project", "", { shouldDirty: true }); }} autoFocus>
           <option value="">Select a customer</option>
           {customers.map((customer) => <option key={customer.id} value={customer.id}>{customer.name}</option>)}
         </select>
+        <FieldError id="subsidy-customer-error">{form.formState.errors.customer?.message}</FieldError>
       </Field>
       <Field label="Solar project (optional)" wide>
         <select className={inputCls} value={f.project} onChange={(e) => {
           const projectId = e.target.value;
           const project = projects.find((entry) => entry.id === projectId);
           setF((current) => ({ ...current, project: projectId, ...(project ? { customer: project.customerId, kw: String(project.kw) } : {}) }));
+          form.setValue("project", projectId, { shouldDirty: true });
+          if (project) { form.setValue("customer", project.customerId, { shouldDirty: true, shouldValidate: true }); form.setValue("kw", String(project.kw), { shouldDirty: true, shouldValidate: true }); }
         }}>
           <option value="">No linked project</option>
           {projects.filter((project) => project.customerId === f.customer).map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
         </select>
       </Field>
-      <Field label="System size (kW)">
+      <Field label={<>System size (kW)<RequiredIndicator /></>}>
         <input type="number" min="0" step="0.5" className={inputCls} value={f.kw} onChange={(e) => set("kw", e.target.value)} />
+        <FieldError id="subsidy-capacity-error">{form.formState.errors.kw?.message}</FieldError>
       </Field>
       <Field label="Expected subsidy (₹)">
         <input type="number" min="0" className={inputCls} value={f.subsidy} onChange={(e) => set("subsidy", e.target.value)} />
+        <FieldError id="subsidy-amount-error">{form.formState.errors.subsidy?.message}</FieldError>
       </Field>
-      <Field label="Scheme">
+      <Field label={<>Scheme<RequiredIndicator /></>}>
         <select className={inputCls} value={f.scheme} onChange={(e) => set("scheme", e.target.value)}>
           {schemes.map((s) => (
             <option key={s}>{s}</option>
           ))}
         </select>
       </Field>
-      <Field label="DISCOM">
+      <Field label={<>DISCOM<RequiredIndicator /></>}>
         <select className={inputCls} value={f.discom} onChange={(e) => set("discom", e.target.value)}>
           {discoms.map((d) => (
             <option key={d}>{d}</option>
           ))}
         </select>
+        <FieldError id="subsidy-discom-error">{form.formState.errors.discom?.message}</FieldError>
       </Field>
       <Field label="Application owner">
         <select className={inputCls} value={f.owner} onChange={(e) => set("owner", e.target.value)}>

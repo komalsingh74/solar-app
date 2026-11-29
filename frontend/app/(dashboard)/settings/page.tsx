@@ -1,11 +1,14 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { AlertCircle, Building2, Camera, Check, CheckCircle2, Circle, KeyRound, Mail, Phone, ShieldCheck, Trash2, UserRound } from "lucide-react";
 import { PageHeader, Panel, TextField } from "@/components/ui/page-layout";
 import { darkBtn, outBtn } from "@/components/master/module-kit";
 import { Button } from "@/components/ui/button";
+import { useForm, type Resolver } from "react-hook-form";
+import { zodResolver } from "@hookform/resolvers/zod";
+import { companyProfileSchema } from "@/lib/validation/phase13";
 
 /* =====================================================================
    My Profile — Profile · Security (password) · Company Profile
@@ -58,6 +61,8 @@ const initials = (name?: string) => (name ?? "").trim().split(/\s+/).slice(0, 2)
 export default function ProfilePage() {
   const [user, setUser] = useState<ProfileUser | null>(null);
   const [company, setCompany] = useState<CompanyProfile>(EMPTY_COMPANY);
+  const companyForm = useForm<CompanyProfile>({ defaultValues: EMPTY_COMPANY, resolver: zodResolver(companyProfileSchema) as unknown as Resolver<CompanyProfile>, mode: "onSubmit" });
+  const { reset: resetCompany } = companyForm;
   const [savedCompany, setSavedCompany] = useState<CompanyProfile>(EMPTY_COMPANY);
   const [logoName, setLogoName] = useState("");
   const [logoPreview, setLogoPreview] = useState("");
@@ -90,6 +95,7 @@ export default function ProfilePage() {
       if (rawCompany) {
         const c = { ...EMPTY_COMPANY, ...(JSON.parse(rawCompany) as CompanyProfile) };
         setCompany(c);
+        resetCompany(c);
         setSavedCompany(c);
       }
     } catch {
@@ -97,25 +103,22 @@ export default function ProfilePage() {
     } finally {
       setLoaded(true);
     }
-  }, []);
+  }, [resetCompany]);
 
   useEffect(() => () => { if (logoPreview) URL.revokeObjectURL(logoPreview); }, [logoPreview]);
 
   /* ---------- company ---------- */
   const dirty = JSON.stringify(company) !== JSON.stringify(savedCompany);
-  const companyError = useMemo(() => {
-    if (!company.companyName.trim()) return "Company name zaroori hai.";
-    if (company.email && !/^\S+@\S+\.\S+$/.test(company.email)) return "Company email sahi format me daalo.";
-    if (company.phone && company.phone.replace(/\D/g, "").length < 10) return "Company phone kam se kam 10 digit ka hona chahiye.";
-    return "";
-  }, [company]);
+  const companyError = String(Object.values(companyForm.formState.errors).find((issue) => issue)?.message ?? "");
 
   const setCompanyField = (key: keyof CompanyProfile) => (value: string) => {
     setCompanyNotice(null);
     setCompany((p) => ({ ...p, [key]: value }));
+    companyForm.setValue(key, value, { shouldValidate: companyForm.formState.isSubmitted });
   };
-  const saveCompany = () => {
-    if (companyError) return;
+  const saveCompany = async () => {
+    companyForm.reset(company);
+    if (!(await companyForm.trigger())) return;
     localStorage.setItem("companyProfile", JSON.stringify(company));
     setSavedCompany(company);
     setCompanyNotice({ type: "success", text: "Company details save ho gayi." });

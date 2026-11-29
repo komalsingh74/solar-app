@@ -263,9 +263,10 @@ const loadCustomers = () => {
 };
 
 const persistCustomer = async (customer: Customer) => {
+  const requestConfig = { suppressGlobalErrorToast: true };
   const response = customer.apiId
-    ? await api.patch(`/masters/customers/${customer.apiId}`, customerToApi(customer))
-    : await api.post("/masters/customers", customerToApi(customer));
+    ? await api.patch(`/masters/customers/${customer.apiId}`, customerToApi(customer), requestConfig)
+    : await api.post("/masters/customers", customerToApi(customer), requestConfig);
   const saved = response.data?.data?.item as Record<string, unknown> | undefined;
   if (!saved) throw new Error("The server did not return the saved customer.");
   return apiToCustomer(saved, customer, 0);
@@ -325,7 +326,7 @@ export const uploadCustomerDocument = (
 
 const deleteCustomer = async (customer: Customer) => {
   if (!customer.apiId) throw new Error("Cannot delete a customer that is not saved on the server.");
-  await api.delete(`/masters/customers/${customer.apiId}`);
+  await api.delete(`/masters/customers/${customer.apiId}`, { suppressGlobalErrorToast: true });
 };
 
 export interface CustomerStoreStatus {
@@ -333,9 +334,13 @@ export interface CustomerStoreStatus {
   error: string;
 }
 
+export interface CustomerUpdateOptions {
+  onError?: (error: unknown) => void;
+}
+
 export function useCustomers(): [
   CStore,
-  (fn: (s: CStore) => CStore) => Promise<boolean>,
+  (fn: (s: CStore) => CStore, options?: CustomerUpdateOptions) => Promise<boolean>,
   CustomerStoreStatus,
 ] {
   const [, force] = useState(0);
@@ -346,7 +351,7 @@ export function useCustomers(): [
     return () => { subs.delete(f); };
   }, []);
 
-  const update = (fn: (s: CStore) => CStore): Promise<boolean> => {
+  const update = (fn: (s: CStore) => CStore, options: CustomerUpdateOptions = {}): Promise<boolean> => {
     const mutation = customerMutationQueue.then(async () => {
       if (!customerApiLoaded) await loadCustomers();
       const previous = state;
@@ -378,8 +383,11 @@ export function useCustomers(): [
     return mutation.then(
       () => true,
       (error: { userMessage?: string; message?: string }) => {
-        const message = error.userMessage || error.message || "Could not save customer record.";
-        showError(message);
+        if (options.onError) options.onError(error);
+        else {
+          const message = error.userMessage || error.message || "Could not save customer record.";
+          showError(message);
+        }
         return false;
       }
     );

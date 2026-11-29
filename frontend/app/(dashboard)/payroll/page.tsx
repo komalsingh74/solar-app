@@ -12,6 +12,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import TableExportActions from "@/components/layout/TableExportActions";
 import DataPagination, { usePagination } from "@/components/common/data-pagination";
+import { payrollIncentiveSchema } from "@/lib/validation/phase13";
 
 const eligible = (st: Store, month: string) => st.employees.filter((e) => e.status === "Active" && e.joined <= `${month}-${String(daysIn(month)).padStart(2, "0")}`);
 const build = (st: Store, month: string) => {
@@ -34,10 +35,10 @@ export default function PayrollPage() {
   const net = sum((x) => x.net), ded = sum((x) => x.ded);
   const employerCost = sum((x) => x.earned + x.incentive + x.erPf + x.erEsi);
 
-  const setInc = (id: number, v: number) => update((st) => {
+  const setInc = (id: number, v: number) => { const parsed = payrollIncentiveSchema.safeParse(v); if (!parsed.success) return; update((st) => {
     const cur = st.payroll[month] ?? { locked: false, incentives: {}, slips: [], on: "" };
-    return { ...st, payroll: { ...st.payroll, [month]: { ...cur, incentives: { ...cur.incentives, [id]: v } } } };
-  });
+    return { ...st, payroll: { ...st.payroll, [month]: { ...cur, incentives: { ...cur.incentives, [id]: parsed.data } } } };
+  }); };
   const finalize = () => {
     update((st) => {
       const slips = build(st, month);

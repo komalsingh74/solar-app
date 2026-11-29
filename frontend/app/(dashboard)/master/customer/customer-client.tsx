@@ -3,24 +3,17 @@
 import {
   Avatar,
   Chip,
-  KV,
   PageHeader,
   Panel,
   StatCard,
   StatusBadge,
   Tone,
-  SelectField,
-  TextField,
   ViewDialog,
-  tabCls,
-  tabsListCls,
 } from "@/components/ui/page-layout";
 import {
   SideSheet,
   darkBtn,
   fmtDate,
-  outBtn,
-  thCls,
 } from "@/components/master/module-kit";
 import {
   DISCOMS,
@@ -34,11 +27,14 @@ import {
   useCustomers,
   withDoc,
   type Addr,
+  type CStore,
   type Customer,
   type DocRec,
 } from "@/components/crm/customer-store";
 
-import { useMemo, useRef, useState } from "react";
+import { useMemo, useRef, useState, type InputHTMLAttributes, type ReactNode } from "react";
+import { Controller, useForm, useWatch, type Control, type ControllerRenderProps, type FieldPath } from "react-hook-form";
+import { zodResolver } from "@hookform/resolvers/zod";
 import {
   ArrowDown,
   ArrowUp,
@@ -60,7 +56,6 @@ import {
   Upload,
   Users,
   X,
-  MoreHorizontal,
 } from "lucide-react";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -86,6 +81,9 @@ import DataPagination from "@/components/common/data-pagination";
 import Loader from "@/components/common/Loader";
 import api from "@/lib/api";
 import { showError, showSuccess } from "@/lib/toast";
+import { handleApiFormError } from "@/lib/api-error";
+import { FieldError, FormFieldLabel, RequiredFieldLegend } from "@/components/forms/form-field";
+import { customerSchema, type CustomerFormValues, type ValidCustomerFormValues } from "@/lib/validation/customer";
 
 const DOC_FILTERS = [
   "Missing documents",
@@ -114,8 +112,138 @@ const STATES = [
   "Other",
 ];
 const digits = (s: string) => s.replace(/\D/g, "");
-const GSTIN = /^\d{2}[A-Z]{5}\d{4}[A-Z][A-Z\d]Z[A-Z\d]$/,
-  PAN = /^[A-Z]{5}\d{4}[A-Z]$/;
+const customerFormValues = (customer: Customer): CustomerFormValues => ({
+  code: customer.code,
+  name: customer.name,
+  contact: customer.contact,
+  phone: customer.phone,
+  email: customer.email,
+  type: customer.type as CustomerFormValues["type"],
+  gstin: customer.gstin,
+  pan: customer.pan,
+  status: customer.status,
+  address: customer.address,
+  city: customer.city,
+  state: customer.state,
+  pincode: customer.pincode,
+  billingSame: customer.billingSame,
+  billing: { ...customer.billing },
+  consumerNo: customer.consumerNo,
+  discom: customer.discom,
+  load: customer.load,
+  roof: customer.roof,
+});
+
+function CustomerField({
+  name,
+  label,
+  required = false,
+  className = "",
+  control,
+  children,
+}: {
+  name: FieldPath<CustomerFormValues>;
+  label: string;
+  required?: boolean;
+  className?: string;
+  control: Control<CustomerFormValues, unknown, ValidCustomerFormValues>;
+  children: (props: { id: string; invalid: boolean; errorId: string; field: ControllerRenderProps<CustomerFormValues, FieldPath<CustomerFormValues>> }) => ReactNode;
+}) {
+  const id = `customer-${name.replaceAll(".", "-")}`;
+  return (
+    <Controller
+      name={name}
+      control={control}
+      render={({ field, fieldState }) => (
+        <div className={`grid gap-2 ${className}`}>
+          <FormFieldLabel htmlFor={id} required={required}>{label}</FormFieldLabel>
+          {children({ id, invalid: Boolean(fieldState.error), errorId: `${id}-error`, field })}
+          <FieldError id={`${id}-error`}>{fieldState.error?.message}</FieldError>
+        </div>
+      )}
+    />
+  );
+}
+
+function CustomerTextField({
+  control,
+  name,
+  label,
+  required,
+  className,
+  type = "text",
+  placeholder,
+  inputMode,
+  min,
+  uppercase = false,
+  onValueChange,
+}: {
+  control: Control<CustomerFormValues, unknown, ValidCustomerFormValues>;
+  name: FieldPath<CustomerFormValues>;
+  label: string;
+  required?: boolean;
+  className?: string;
+  type?: string;
+  placeholder?: string;
+  inputMode?: InputHTMLAttributes<HTMLInputElement>["inputMode"];
+  min?: number;
+  uppercase?: boolean;
+  onValueChange: (value: string) => void;
+}) {
+  return (
+    <CustomerField name={name} label={label} required={required} className={className} control={control}>
+      {({ id, invalid, errorId, field }) => (
+        <Input
+          id={id}
+          type={type}
+          inputMode={inputMode}
+          min={min}
+          placeholder={placeholder}
+          className={`h-12 w-full rounded-xl border-slate-200 bg-white px-4 text-sm shadow-none ${invalid ? "border-rose-500 focus-visible:border-rose-500 focus-visible:ring-rose-500/20" : ""}`}
+          name={field.name}
+          ref={field.ref}
+          onBlur={field.onBlur}
+          value={String(field.value ?? "")}
+          aria-invalid={invalid}
+          aria-describedby={invalid ? errorId : undefined}
+          onChange={(event) => {
+            const value = uppercase ? event.target.value.toUpperCase() : event.target.value;
+            field.onChange(value);
+            onValueChange(value);
+          }}
+        />
+      )}
+    </CustomerField>
+  );
+}
+
+function CustomerSelectField({ control, name, label, options, required, className, onValueChange }: {
+  control: Control<CustomerFormValues, unknown, ValidCustomerFormValues>;
+  name: FieldPath<CustomerFormValues>;
+  label: string;
+  options: string[];
+  required?: boolean;
+  className?: string;
+  onValueChange: (value: string) => void;
+}) {
+  return (
+    <CustomerField name={name} label={label} required={required} className={className} control={control}>
+      {({ id, invalid, errorId, field }) => (
+        <Select value={String(field.value ?? "")} onValueChange={(value) => {
+          if (value !== null) {
+            field.onChange(value);
+            onValueChange(value);
+          }
+        }}>
+          <SelectTrigger id={id} className={`h-12 w-full rounded-xl border-slate-200 bg-white px-4 text-sm shadow-none ${invalid ? "border-rose-500 focus-visible:border-rose-500 focus-visible:ring-rose-500/20" : ""}`} aria-invalid={invalid} aria-describedby={invalid ? errorId : undefined} onBlur={field.onBlur}>
+            <SelectValue placeholder="Select an option" />
+          </SelectTrigger>
+          <SelectContent>{options.map((option) => <SelectItem key={option} value={option}>{option}</SelectItem>)}</SelectContent>
+        </Select>
+      )}
+    </CustomerField>
+  );
+}
 
 const siteOf = (c: Customer): Addr => ({
   line: c.address,
@@ -442,8 +570,8 @@ export default function CustomerMasterPage() {
   const [detailError, setDetailError] = useState("");
   const detailRequestId = useRef(0);
 
-  const blank = (): Customer => ({
-    id: Date.now(),
+  const blank = (id: number): Customer => ({
+    id,
     code: (() => {
       let sequence = 1;
       const existing = new Set(s.customers.map((customer) => customer.code));
@@ -482,7 +610,13 @@ export default function CustomerMasterPage() {
     activity: [],
   });
 
-  const [draft, setDraft] = useState<Customer>(blank());
+  const [draft, setDraft] = useState<Customer>(blank(0));
+  const formMethods = useForm<CustomerFormValues, unknown, ValidCustomerFormValues>({
+    defaultValues: customerFormValues(draft),
+    resolver: zodResolver(customerSchema),
+    mode: "onSubmit",
+    reValidateMode: "onChange",
+  });
   const [formOpen, setFormOpen] = useState(false);
   const [viewId, setViewId] = useState<number | null>(null);
   const selectedView = s.customers.find((c) => c.id === viewId);
@@ -581,7 +715,9 @@ export default function CustomerMasterPage() {
       }
       const customer = c.apiId ? await getCustomerById(c) : c;
       if (requestId !== detailRequestId.current) return;
-      setDraft({ ...customer, billing: { ...customer.billing } });
+      const nextDraft = { ...customer, billing: { ...customer.billing } };
+      setDraft(nextDraft);
+      formMethods.reset(customerFormValues(nextDraft));
       setFormOpen(true);
     } catch (error) {
       const err = error as { userMessage?: string; message?: string };
@@ -593,6 +729,13 @@ export default function CustomerMasterPage() {
     }
   };
 
+  const editViewedCustomer = () => {
+    if (!view) return;
+    const customer = view;
+    closeView();
+    void openForm(customer);
+  };
+
   const isNew = !s.customers.some((x) => x.id === draft.id);
   const dup = s.customers.find(
     (c) =>
@@ -600,68 +743,75 @@ export default function CustomerMasterPage() {
       digits(c.phone) === digits(draft.phone) &&
       digits(draft.phone).length === 10,
   );
-  const needGst = draft.type !== "Residential";
-  const bill = draft.billingSame ? siteOf(draft) : draft.billing;
+  const formType = useWatch({ control: formMethods.control, name: "type" });
+  const billingSame = useWatch({ control: formMethods.control, name: "billingSame" });
+  const needGst = formType !== "Residential";
+  const error = dup ? `This phone already belongs to ${dup.name} (${dup.code}).` : "";
 
-  const error = !draft.name.trim()
-    ? "Customer / business name is required."
-    : digits(draft.phone).length !== 10
-      ? "Enter a 10-digit phone number."
-      : dup
-        ? `This phone already belongs to ${dup.name} (${dup.code}).`
-        : needGst && !draft.gstin
-          ? "GSTIN is required for commercial and industrial customers."
-          : draft.gstin && !GSTIN.test(draft.gstin)
-            ? "GSTIN format looks wrong."
-            : draft.pan && !PAN.test(draft.pan)
-              ? "PAN format looks wrong."
-              : draft.pincode && digits(draft.pincode).length !== 6
-                ? "Installation address: pincode must be 6 digits."
-                : bill.pincode && digits(bill.pincode).length !== 6
-                  ? "Billing address: pincode must be 6 digits."
-                  : "";
-
-  const save = async () => {
-    if (error) return;
+  const save = async (values: ValidCustomerFormValues) => {
+    if (dup) return;
+    const customerDraft: Customer = {
+      ...draft,
+      code: values.code || draft.code,
+      name: values.name,
+      contact: values.contact,
+      phone: values.phone,
+      email: values.email,
+      type: values.type,
+      gstin: values.gstin,
+      pan: values.pan,
+      status: values.status,
+      address: values.address,
+      city: values.city,
+      state: values.state,
+      pincode: values.pincode,
+      billingSame: values.billingSame,
+      billing: values.billing,
+      consumerNo: values.consumerNo,
+      discom: values.discom,
+      load: values.load,
+      roof: values.roof,
+    };
     const today = new Date().toISOString().slice(0, 10);
     setSaving(true);
     try {
-      const saved = await update((st) =>
-        isNew
-          ? {
-              ...st,
-              customers: [
-                {
-                  ...draft,
-                  createdOn: today,
-                  updatedOn: today,
-                  updatedBy: ME,
-                  activity: [
-                    { title: "Customer record created", meta: `Today · ${ME}` },
-                    ...draft.activity,
-                  ],
-                },
-                ...st.customers,
-              ],
-            }
-          : {
-              ...st,
-              customers: st.customers.map((x) =>
-                x.id === draft.id
-                  ? {
-                      ...draft,
-                      updatedOn: today,
-                      updatedBy: ME,
-                      activity: [
-                        { title: "Record updated", meta: `Today · ${ME}` },
-                        ...draft.activity,
-                      ],
-                    }
-                  : x,
-              ),
-            },
-      );
-      if (saved) {
+      const nextState = (st: CStore): CStore => {
+        if (isNew) {
+          const created: Customer = {
+            ...customerDraft,
+            createdOn: today,
+            updatedOn: today,
+            updatedBy: ME,
+            activity: [
+              { title: "Customer record created", meta: `Today · ${ME}` },
+              ...customerDraft.activity,
+            ],
+          };
+          return { ...st, customers: [created, ...st.customers] };
+        }
+        return {
+          ...st,
+          customers: st.customers.map((current) => current.id === draft.id
+            ? {
+                ...customerDraft,
+                updatedOn: today,
+                updatedBy: ME,
+                activity: [
+                  { title: "Record updated", meta: `Today · ${ME}` },
+                  ...customerDraft.activity,
+                ],
+              }
+            : current),
+        };
+      };
+      const saved = await update(nextState, {
+        onError: (apiError) => {
+          handleApiFormError<CustomerFormValues>(apiError, {
+            setError: formMethods.setError,
+            fallback: "Could not save customer record.",
+          });
+        },
+      });      if (saved) {
         setPage(1);
         setFormOpen(false);
       }
@@ -724,7 +874,7 @@ export default function CustomerMasterPage() {
           size="lg"
           className={darkBtn}
           disabled={storeStatus.loading || saving}
-          onClick={() => openForm(blank())}
+          onClick={() => void openForm(blank(Date.now()))}
         >
           <Plus className="mr-2 h-4 w-4" /> Add customer
         </Button>
@@ -983,8 +1133,9 @@ export default function CustomerMasterPage() {
         error={error}
         busy={saving}
         saveLabel="Save record"
-        onSave={() => void save()}
+        onSave={() => void formMethods.handleSubmit(save)()}
       >
+        <RequiredFieldLegend />
         <Tabs defaultValue="details" className="mt-2">
           <TabsList className="flex w-full justify-start rounded-lg bg-slate-100 p-1 h-11 mb-6">
             <TabsTrigger
@@ -1014,57 +1165,72 @@ export default function CustomerMasterPage() {
           </TabsList>
 
           <TabsContent value="details" className="grid gap-5 sm:grid-cols-2">
-            <TextField
+            <CustomerTextField
+              control={formMethods.control}
+              name="code"
               label="Customer ID"
-              value={draft.code}
-              onChange={set("code")}
+              onValueChange={set("code")}
             />
-            <SelectField
+            <CustomerSelectField
+              control={formMethods.control}
+              name="type"
               label="Customer type"
-              value={draft.type}
-              onChange={set("type")}
+              required
+              onValueChange={set("type")}
               options={TYPES}
             />
-            <TextField
+            <CustomerTextField
+              control={formMethods.control}
+              name="name"
               className="sm:col-span-2"
               label="Customer / business name"
-              value={draft.name}
-              onChange={set("name")}
+              required
+              onValueChange={set("name")}
               placeholder="e.g. Acme Corp"
             />
-            <TextField
+            <CustomerTextField
+              control={formMethods.control}
+              name="contact"
               label="Contact person"
-              value={draft.contact}
-              onChange={set("contact")}
+              onValueChange={set("contact")}
             />
-            <TextField
+            <CustomerTextField
+              control={formMethods.control}
+              name="phone"
               label="Phone"
               type="tel"
-              value={draft.phone}
-              onChange={set("phone")}
+              required
+              onValueChange={set("phone")}
             />
-            <TextField
+            <CustomerTextField
+              control={formMethods.control}
+              name="email"
               label="Email"
               type="email"
-              value={draft.email}
-              onChange={set("email")}
+              onValueChange={set("email")}
             />
-            <SelectField
+            <CustomerSelectField
+              control={formMethods.control}
+              name="status"
               label="Status"
-              value={draft.status}
-              onChange={set("status")}
+              onValueChange={set("status")}
               options={["Active", "Inactive"]}
             />
-            <TextField
-              label={`GSTIN${needGst ? " (required)" : ""}`}
-              value={draft.gstin}
-              onChange={set("gstin")}
+            <CustomerTextField
+              control={formMethods.control}
+              name="gstin"
+              label="GSTIN"
+              required={needGst}
+              uppercase
+              onValueChange={set("gstin")}
               placeholder="09AAACH1234A1Z5"
             />
-            <TextField
+            <CustomerTextField
+              control={formMethods.control}
+              name="pan"
               label="PAN"
-              value={draft.pan}
-              onChange={set("pan")}
+              uppercase
+              onValueChange={set("pan")}
               placeholder="ABCDE1234F"
             />
           </TabsContent>
@@ -1076,46 +1242,57 @@ export default function CustomerMasterPage() {
                 Address
               </h4>
               <div className="grid gap-4 sm:grid-cols-2">
-                <TextField
+                <CustomerTextField
+                  control={formMethods.control}
+                  name="address"
                   className="sm:col-span-2"
                   label="Address"
-                  value={draft.address}
-                  onChange={set("address")}
+                  onValueChange={set("address")}
                   placeholder="House no, street, area"
                 />
-                <TextField
+                <CustomerTextField
+                  control={formMethods.control}
+                  name="city"
                   label="City"
-                  value={draft.city}
-                  onChange={set("city")}
+                  onValueChange={set("city")}
                 />
-                <SelectField
+                <CustomerSelectField
+                  control={formMethods.control}
+                  name="state"
                   label="State"
-                  value={draft.state}
-                  onChange={set("state")}
+                  onValueChange={set("state")}
                   options={STATES}
                 />
-                <TextField
+                <CustomerTextField
+                  control={formMethods.control}
+                  name="pincode"
                   label="Pincode"
                   inputMode="numeric"
-                  value={draft.pincode}
-                  onChange={set("pincode")}
+                  onValueChange={set("pincode")}
                 />
               </div>
             </div>
 
-            <label className="flex cursor-pointer items-center gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-sm font-medium hover:bg-slate-100 transition-colors">
-              <input
-                type="checkbox"
-                className="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-600"
-                checked={draft.billingSame}
-                onChange={(e) =>
-                  setDraft((x) => ({ ...x, billingSame: e.target.checked }))
-                }
-              />
-              Billing address is same as installation address
-            </label>
+            <Controller
+              control={formMethods.control}
+              name="billingSame"
+              render={({ field }) => (
+                <label className="flex cursor-pointer items-center gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-sm font-medium hover:bg-slate-100 transition-colors">
+                  <input
+                    type="checkbox"
+                    className="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-600"
+                    checked={Boolean(field.value)}
+                    onChange={(event) => {
+                      field.onChange(event.target.checked);
+                      setDraft((x) => ({ ...x, billingSame: event.target.checked }));
+                    }}
+                  />
+                  Billing address is same as installation address
+                </label>
+              )}
+            />
 
-            {!draft.billingSame && (
+            {!billingSame && (
               <div className="pt-2">
                 <h4 className="mb-3 text-sm font-semibold text-slate-900 flex items-center gap-2">
                   <FileText size={16} className="text-indigo-600" /> Billing
@@ -1125,28 +1302,32 @@ export default function CustomerMasterPage() {
                   </span>
                 </h4>
                 <div className="grid gap-4 sm:grid-cols-2">
-                  <TextField
+                  <CustomerTextField
+                    control={formMethods.control}
+                    name="billing.line"
                     className="sm:col-span-2"
                     label="Address"
-                    value={draft.billing.line}
-                    onChange={setBill("line")}
+                    onValueChange={setBill("line")}
                   />
-                  <TextField
+                  <CustomerTextField
+                    control={formMethods.control}
+                    name="billing.city"
                     label="City"
-                    value={draft.billing.city}
-                    onChange={setBill("city")}
+                    onValueChange={setBill("city")}
                   />
-                  <SelectField
+                  <CustomerSelectField
+                    control={formMethods.control}
+                    name="billing.state"
                     label="State"
-                    value={draft.billing.state}
-                    onChange={setBill("state")}
+                    onValueChange={setBill("state")}
                     options={STATES}
                   />
-                  <TextField
+                  <CustomerTextField
+                    control={formMethods.control}
+                    name="billing.pincode"
                     label="Pincode"
                     inputMode="numeric"
-                    value={draft.billing.pincode}
-                    onChange={setBill("pincode")}
+                    onValueChange={setBill("pincode")}
                   />
                 </div>
               </div>
@@ -1154,28 +1335,32 @@ export default function CustomerMasterPage() {
           </TabsContent>
 
           <TabsContent value="site" className="grid gap-5 sm:grid-cols-2">
-            <TextField
+            <CustomerTextField
+              control={formMethods.control}
+              name="consumerNo"
               label="Electricity consumer number"
-              value={draft.consumerNo}
-              onChange={set("consumerNo")}
+              onValueChange={set("consumerNo")}
             />
-            <SelectField
+            <CustomerSelectField
+              control={formMethods.control}
+              name="discom"
               label="DISCOM"
-              value={draft.discom}
-              onChange={set("discom")}
+              onValueChange={set("discom")}
               options={DISCOMS}
             />
-            <TextField
+            <CustomerTextField
+              control={formMethods.control}
+              name="load"
               label="Sanctioned load (kW)"
               type="number"
               min={0}
-              value={draft.load}
-              onChange={set("load")}
+              onValueChange={set("load")}
             />
-            <SelectField
+            <CustomerSelectField
+              control={formMethods.control}
+              name="roof"
               label="Roof type"
-              value={draft.roof}
-              onChange={set("roof")}
+              onValueChange={set("roof")}
               options={ROOFS}
             />
           </TabsContent>
@@ -1249,10 +1434,7 @@ export default function CustomerMasterPage() {
               </Button>
               <Button
                 className="h-8 rounded-xl bg-slate-950 px-3.5 text-xs font-medium text-white shadow-sm transition-all hover:bg-slate-800"
-                onClick={() => {
-                  closeView();
-                  void openForm(view);
-                }}
+                onClick={editViewedCustomer}
               >
                 <Pencil size={13} className="mr-1.5" /> Edit Record
               </Button>

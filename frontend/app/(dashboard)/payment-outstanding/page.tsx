@@ -13,6 +13,10 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import TableSkeleton from "@/components/common/TableSkeleton";
 import DataPagination, { usePagination } from "@/components/common/data-pagination";
+import { useForm } from "react-hook-form";
+import { zodResolver } from "@hookform/resolvers/zod";
+import { paymentPlanSchema, paymentSchema } from "@/lib/validation/finance";
+import { handleApiFormError } from "@/lib/api-error";
 
 /* =====================================================================
    Payments, Plans & Loan — ek hi page
@@ -152,6 +156,8 @@ export default function PaymentsPage() {
   const [planOpen, setPlanOpen] = useState(false);
   const [pay, setPay] = useState<PayDraft>({ account: "", amount: "", mode: "UPI", date: d(0), ref: "" });
   const [plan, setPlan] = useState<PlanDraft>({ account: "", type: "Milestone", total: "", advance: "", loan: "", provider: "", appNo: "", count: "6", first: d(0) });
+  const paymentForm = useForm<PayDraft>({ defaultValues: pay, resolver: zodResolver(paymentSchema) as never });
+  const planForm = useForm({ defaultValues: plan, resolver: zodResolver(paymentPlanSchema) });
   const load = useCallback(async () => {
     const records = await getAllPages<ApiRecord>("/payments/accounts");
     setList(records.map(fromApi));
@@ -184,13 +190,14 @@ export default function PaymentsPage() {
   const planPagination = usePagination(filtered, { resetKey: q });
   const loanPagination = usePagination(loans, { resetKey: q });
   const installmentPagination = usePagination(installments, { resetKey: q });
-  const setP = (k: keyof PayDraft) => (v: string) => setPay((s) => ({ ...s, [k]: v }));
-  const setPl = (k: keyof PlanDraft) => (v: string) => setPlan((s) => ({ ...s, [k]: v }));
+  const setP = (k: keyof PayDraft) => (v: string) => { setPay((s) => ({ ...s, [k]: v })); paymentForm.setValue(k, v, { shouldValidate: paymentForm.formState.isSubmitted }); };
+  const setPl = (k: keyof PlanDraft) => (v: string) => { setPlan((s) => ({ ...s, [k]: v })); planForm.setValue(k, v, { shouldValidate: planForm.formState.isSubmitted }); };
 
   /* ---------- Record payment ---------- */
   const openPay = (a: Account) => {
     const c = calc(a);
     setPay({ account: label(a), amount: c.next ? String(c.next.amt - c.next.paid) : "", mode: c.next?.source === "Loan" ? "Loan disbursement" : "UPI", date: d(0), ref: "" });
+    paymentForm.reset({ account: label(a), amount: c.next ? String(c.next.amt - c.next.paid) : "", mode: c.next?.source === "Loan" ? "Loan disbursement" : "UPI", date: d(0), ref: "" });
     setViewId(null); setPayOpen(true);
   };
   const payTarget = list.find((a) => label(a) === pay.account);
@@ -212,12 +219,12 @@ export default function PaymentsPage() {
       await api.post("/payments", {
         projectId: payTarget.id, amount, mode: pay.mode, paymentDate: pay.date,
         reference: pay.ref, source,
-      });
+      }, { suppressGlobalErrorToast: true });
       await load();
       setPayOpen(false);
     } catch (error) {
-      const err = error as { userMessage?: string; message?: string };
-      setRequestError(err.userMessage || err.message || "Could not record payment.");
+      const result = handleApiFormError(error, { setError: paymentForm.setError, fallback: "Could not record payment." });
+      setRequestError(result.hasFieldErrors ? "Correct the highlighted fields and try again." : "");
     } finally { setPaySaving(false); }
   };
 
@@ -233,6 +240,7 @@ export default function PaymentsPage() {
       provider: a.loan?.provider ?? "", appNo: a.loan?.appNo ?? "",
       count: String(kishts || 6), first: a.schedule[0]?.due ?? d(0),
     });
+    planForm.reset({ account: label(a), type: a.mode || "Milestone", total: String(a.total || ""), advance: advItem ? String(advItem.amt) : "", loan: c.loanPaid + c.loanDue > 0 ? String(c.loanPaid + c.loanDue) : "", provider: a.loan?.provider ?? "", appNo: a.loan?.appNo ?? "", count: String(kishts || 6), first: a.schedule[0]?.due ?? d(0) });
     setViewId(null); setPlanOpen(true);
   };
   const planTarget = list.find((a) => label(a) === plan.account);
@@ -265,12 +273,12 @@ export default function PaymentsPage() {
         loanProvider: t === "Finance" ? plan.provider.trim() : "",
         loanApplicationNumber: t === "Finance" ? plan.appNo.trim() : "",
         loanStatus: planTarget.loan?.status ?? "Applied",
-      });
+      }, { suppressGlobalErrorToast: true });
       await load();
       setPlanOpen(false);
     } catch (error) {
-      const err = error as { userMessage?: string; message?: string };
-      setRequestError(err.userMessage || err.message || "Could not save payment plan.");
+      const result = handleApiFormError(error, { setError: planForm.setError, fallback: "Could not save payment plan." });
+      setRequestError(result.hasFieldErrors ? "Correct the highlighted fields and try again." : "");
     } finally { setPlanSaving(false); }
   };
 
@@ -500,7 +508,7 @@ export default function PaymentsPage() {
       )}
 
       {/* ---------- Record payment ---------- */}
-      <SideSheet open={payOpen} onOpenChange={setPayOpen} title="Record payment" description="Customer ka payment customer milestone me jata hai, loan disbursement loan milestone me." error={payError || requestError} busy={paySaving} saveLabel="Save payment" onSave={savePay}>
+      <SideSheet open={payOpen} onOpenChange={setPayOpen} title="Record payment" description="Customer ka payment customer milestone me jata hai, loan disbursement loan milestone me." error={payError || requestError || String(Object.values(paymentForm.formState.errors)[0]?.message ?? "")} busy={paySaving} saveLabel="Save payment" onSave={() => void paymentForm.trigger().then((valid) => { if (valid) void savePay(); })}>
         <div className="grid gap-4 sm:grid-cols-2">
           <SelectField className="sm:col-span-2" label="Customer / project" value={pay.account} onChange={setP("account")} options={list.map(label)} />
           {payTarget && pc && (
@@ -518,7 +526,7 @@ export default function PaymentsPage() {
       </SideSheet>
 
       {/* ---------- Set / edit plan ---------- */}
-      <SideSheet open={planOpen} onOpenChange={setPlanOpen} title="Payment plan" description="Pehle batao customer kaise payment karega. Uske hisaab se schedule apne aap ban jayega." error={planError || requestError} busy={planSaving} saveLabel="Save plan" onSave={savePlan}>
+      <SideSheet open={planOpen} onOpenChange={setPlanOpen} title="Payment plan" description="Pehle batao customer kaise payment karega. Uske hisaab se schedule apne aap ban jayega." error={planError || requestError || String(Object.values(planForm.formState.errors)[0]?.message ?? "")} busy={planSaving} saveLabel="Save plan" onSave={() => void planForm.trigger().then((valid) => { if (valid) void savePlan(); })}>
         <div className="grid gap-4 sm:grid-cols-2">
           <SelectField className="sm:col-span-2" label="Project / customer" value={plan.account} onChange={setPl("account")} options={list.map(label)} />
           <TextField className="sm:col-span-2" label="Project value (₹)" type="number" min={0} value={plan.total} onChange={setPl("total")} />

@@ -1,6 +1,5 @@
-import AppError from "../utils/AppError.js";
+import requirePermission from "./requirePermission.js";
 
-export default function requireAdmin(req, res, next) {
-  if (!["Admin", "SuperAdmin"].includes(req.auth?.role)) return next(new AppError("Administrator access is required", 403, "ADMIN_REQUIRED"));
-  return next();
-}
+const requireAdmin = requirePermission("roles.manage-permissions");
+
+export default requireAdmin;
