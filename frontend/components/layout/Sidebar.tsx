@@ -15,6 +15,7 @@ import {
   PanelsTopLeft,
   Package,
   Wallet,
+  Landmark,
   Headset,
   UsersRound,
   CalendarCheck,
@@ -67,6 +68,7 @@ const groups = [
   {
     title: "Finance",
     items: [
+      { label: "Bank & Cash Management", href: "/bank-cash", icon: Landmark },
       { label: "Invoices", href: "/invoices", icon: FileText },
       { label: "Payments & Outstanding", href: "/payment-outstanding", icon: Wallet },
       // { label: "Payment Plans & Finance", href: "/payment-plan-finance", icon: Wallet },
@@ -120,7 +122,9 @@ const groups = [
     title: "Settings",
     items: [
       { label: "Users", href: "/users", icon: Users },
-     { label: "Roles & Permissions", href: "/master/role-permissions", icon: Settings },
+      { label: "Roles & Permissions", href: "/master/role-permissions", icon: Settings },
+      { label: "Approval Rules", href: "/settings/approval-rules", icon: Settings },
+      { label: "Approval History", href: "/settings/approval-history", icon: ClipboardList },
       // { label: "Audit log", href: "/audit-log", icon: ClipboardList },
       // { label: "Notifications", href: "/settings#notify", icon: Bell },
     ],
@@ -142,7 +146,7 @@ export default function Sidebar({
   const router = useRouter();
   const [masterOpen, setMasterOpen] = useState(false);
   const [teamOpen, setTeamOpen] = useState(false);
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(() => pathname.startsWith("/settings"));
 
   return (
     <>
